@@ -139,19 +139,19 @@ export const About: React.FC = () => {
       id: 'the-goat',
       title: 'Evan Kniffen',
       subtitle: 'College Station, TX | kniff@tamu.edu',
-      description: 'Mathematics PhD student at Texas A&M University. I build cool stuff, solve integrals, and play a lot of blackjack.'
+      description: 'Mathematics PhD student at Texas A&M University. I do cool stuff, solve integrals, and play a lot of blackjack.'
     },
     {
       id: 'edu',
       title: 'Education',
       subtitle: 'Ph.D. in Mathematics - Texas A&M University',
-      description: 'Starting Fall 2026. B.S. in Mathematics w/ honors (Aug 2024 -- May 2026). Overall GPA: 3.68; Math Dept. GPA: 3.93. Selected Coursework: Stochastic Calculus, Measure Theory, Combinatorics, Modern Algebra II, Mathematical Probability, Operations Research (all A\'s). Grand Oaks High School: GPA 4.00 UW / 5.82 W, SAT 1580 (800 Math, 780 Verbal).'
+      description: 'Starting Fall 2026. B.S. in Mathematics w/ honors (Aug 2024 -- May 2026). Overall GPA: 3.68; Math Dept. GPA: 3.93. Passed Algebra Qualifier Exam. Grand Oaks High School: GPA 4.00 UW / 5.82 W, SAT 1580 (800 Math, 780 Verbal).'
     },
     {
       id: 'passions',
       title: 'Research Interests',
-      subtitle: 'Probability Theory, Stochastic Analysis, Algebraic Combinatorics',
-      description: 'Markov processes, SDEs, martingales, Brownian motion, Itô calculus; machine learning and algorithm analysis; random walks; high-dimensional probability and random matrices; permutation patterns; combinatorial game theory.'
+      subtitle: 'Probabilistic combinatorics, optimization, high-dimensional probability',
+      description: 'Machine learning, combinatorial/convex optimization, SDEs, Brownian motion, algorithm analysis, random matrices/graphs, permutation patterns, and occasionally algebraic combinatorics.'
     }
   ];
 

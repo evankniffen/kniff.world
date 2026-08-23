@@ -24,15 +24,6 @@ export const BinaryRain: React.FC<BinaryRainProps> = (props) => {
     let animationCompleteCalled = false;
     let isMounted = true;
 
-    // Only start the initial animation timer if this is the initial animation
-    if (props.isInitialAnimation) {
-      animationStartTime.current = Date.now();
-    } else {
-      // For background mode, start with a clean slate
-      ctx.fillStyle = 'rgba(0, 0, 0, 1)';
-      ctx.fillRect(0, 0, width, height);
-    }
-
     const draw = () => {
       if (!isMounted) return;
 
