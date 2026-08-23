@@ -35,9 +35,9 @@ const Experience: React.FC = () => {
       id: 'rice-elite',
       company: 'Rice University',
       role: 'ELITE Instructor',
-      date: 'May 2026 - Present',
+      date: 'May 2026 - July 2026',
       description: 'Curriculum development and teaching of summer classes for hundreds of students in engineering and mathematics through the Rice Center for Engineering Leadership',
-      technologies: ['Deep Learning', 'C++', 'Rocket Science', 'Machine Learning'],
+      technologies: ['Deep Learning', 'C++', 'Python', 'Rocket Science', 'AI/ML'],
       details: [
         'Deep Learning: Covering fundamental ML and AI concepts, including CNN/ANNs, backpropagation, supervised learning (KNN, SVM, NB), and optimization (SGD, Bayesian, Genetic)',
         'C++ for Human Spaceflight: Highlighting mathematics used in physical representations for computational rocket science (Kepler\'s Laws, orbital mechanics, elliptic orbits), with an introduction to C++'

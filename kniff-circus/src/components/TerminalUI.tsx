@@ -93,13 +93,13 @@ export const StyledDetailModal = styled(motion.div)`
 export const CloseButton = styled.button`
   position: absolute;
   top: 0.25rem;
-  right: 0.25rem;
+  right: 0.5rem;
   background: rgba(0, 30, 0, 0.5);
   border: 1px solid rgba(0, 255, 0, 0.3);
   color: #0F0;
-  font-size: 1.1rem;
+  font-size: 1rem;
   cursor: pointer;
-  padding: 0.3rem 0.5rem;
+  padding: 0.5rem 0.5rem;
   line-height: 1;
   border-radius: 4px;
   transition: all 0.2s ease;
@@ -169,7 +169,7 @@ export const ModalPortal: React.FC<{ children: React.ReactNode }> = ({ children 
       modalRoot.current.style.pointerEvents = 'auto';
     }
     
-    // ✅ Lock scroll and bounce on open
+    // Lock scroll and bounce on open
     document.body.style.overflow = 'hidden';
     document.body.style.overscrollBehavior = 'none'; // ⬅ prevent iOS bounce/scroll chaining
   
@@ -273,7 +273,7 @@ export const StyledDetailHeader = styled.div`
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin: -1.75rem -1.75rem 0.5rem;
+  margin: -.75rem -1.75rem 0.5rem;
   padding: 0.5rem 1.75rem;
   background: rgba(0, 30, 0, 0.4);
   border-bottom: 1px solid rgba(0, 255, 0, 0.3);

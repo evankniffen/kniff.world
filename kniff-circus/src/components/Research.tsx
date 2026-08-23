@@ -7,6 +7,8 @@ import { TerminalWindow, WindowHeader, WindowBody, Dot, List, Prompt } from './T
 // PDF paths
 const reyesPdf = '/papers/reyes_paper.pdf';
 const cattlePdf = '/papers/ARP BRD Poster.pdf';
+const mlPdf = '/papers/cattle_paper.pdf';
+const nimPdf = '/papers/LSUPoster48x36.pdf';
 import {
   ModalBackdrop,
   StyledDetailModal,
@@ -89,10 +91,11 @@ const Research: React.FC = () => {
         'Using explicit bijections from symmetric Dyck paths to permutation involutions to bound the number of distinct game states up to isomorphism',
         'Developing a Python/Tkinter analysis tool that live-tracks Dyck paths, 132-avoiding permutations, and Sprague–Grundy nimbers for arbitrary starting positions',
         'Joint work with Yoav Binyamin'
-      ]
+      ],
+      pdfUrl: nimPdf
     },
     {
-      id: 'brd-stochastic',
+      id: 'brd-stoch',
       title: 'Stochastic Modeling of Bovine Respiratory Disease',
       authors: 'E. Kniffen, PI: A. Adekunle',
       year: '2025',
@@ -120,7 +123,8 @@ const Research: React.FC = () => {
         'Imbalance-aware majority-class accuracy to separate discrimination from calibration',
         'Provided mathematical definitions for classifiers (LR, SVM, KNN, RF, XGBoost)',
         'Texas A&M AgriLife Research'
-      ]
+      ],
+      pdfUrl: mlPdf
     },
     {
       id: 'spacecraft',
