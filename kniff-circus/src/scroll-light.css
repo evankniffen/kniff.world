@@ -1,0 +1,83 @@
+@property --scroll-dusk-progress {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 0%;
+}
+
+@property --scroll-wash-position {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+:root { --scroll-dusk-progress: 0%; }
+:root[data-theme="dusk"] { --scroll-dusk-progress: 100%; }
+
+/* The viewport scrollbar sits outside the page snapshots. Keep its old
+   palette until the moving edge of the wash reaches the right side. */
+:root[data-theme-sweep] {
+  --scroll-dusk-progress: calc(clamp(0, (var(--scroll-wash-position) - .55) / .21, 1) * 100%);
+}
+
+:root[data-theme-sweep="daylight"] { --scroll-wash-position: 1; }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root[data-theme-sweep][data-theme-sweep-running] {
+    animation: scroll-wash var(--theme-wash-duration) var(--theme-wash-easing) both;
+  }
+
+  :root[data-theme-sweep="daylight"][data-theme-sweep-running] {
+    animation-direction: reverse;
+  }
+
+  @keyframes scroll-wash {
+    from { --scroll-wash-position: 0; }
+    to { --scroll-wash-position: 1; }
+  }
+}
+
+.light-scroll {
+  --scroll-wall: color-mix(in srgb, #f2eee7, #201b18 var(--scroll-dusk-progress));
+  --scroll-seam: color-mix(in srgb, #d4c9bb, #644c3a var(--scroll-dusk-progress));
+  --scroll-etch: color-mix(in srgb, #8f7d6e, #aa8061 var(--scroll-dusk-progress));
+  --scroll-shade: color-mix(in srgb, #3c4a48, #714b3b var(--scroll-dusk-progress));
+  --scroll-cool: color-mix(in srgb, #8db1a8, #d6b59a var(--scroll-dusk-progress));
+  --scroll-warm: color-mix(in srgb, #d19372, #e38c60 var(--scroll-dusk-progress));
+  --scroll-glint: #ffebc9;
+  --scroll-hue: color-mix(in srgb, var(--scroll-cool), var(--scroll-warm) var(--scroll-position, 0%));
+}
+
+@media (forced-colors: none) and (not (pointer: coarse)) {
+  :root.light-scroll {
+    overflow-y: scroll;
+  }
+
+  :root.light-scroll:has(.coursework) {
+    /* An explicit scrollbar reserves the space while search changes the page height. */
+    scrollbar-gutter: auto;
+  }
+
+  .light-scroll::-webkit-scrollbar { width: 14px; }
+
+  .light-scroll::-webkit-scrollbar-track {
+    background: var(--scroll-marks,)
+      linear-gradient(var(--scroll-seam), var(--scroll-seam)) center / 1px 100% no-repeat var(--scroll-wall);
+  }
+
+  .light-scroll::-webkit-scrollbar-thumb {
+    min-height: 32px;
+    border: 3px solid var(--scroll-wall);
+    background: linear-gradient(122deg,
+      var(--scroll-shade) 0 35%,
+      var(--scroll-hue) 37% 58%,
+      var(--scroll-glint) 61% 66%,
+      var(--scroll-hue) 69% 100%);
+    background-clip: padding-box;
+  }
+
+  .light-scroll::-webkit-scrollbar-thumb:hover { border-inline-width: 2px; }
+  .light-scroll::-webkit-scrollbar-thumb:active { border-inline-width: 1px; }
+
+  @supports not selector(::-webkit-scrollbar) {
+    .light-scroll { scrollbar-color: var(--scroll-shade) var(--scroll-wall); }
+  }
+}

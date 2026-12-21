@@ -1,16 +1,33 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Source+Code+Pro:wght@400;600&display=swap" rel="stylesheet">
-    <title>kniff.world</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Evan Kniffen is a graduate teaching assistant and Avilés–Johnson Fellow at Texas A&amp;M University.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="kniff.world — Evan Kniffen">
+  <meta property="og:description" content="Graduate teaching assistant and Avilés–Johnson Fellow at Texas A&amp;M University.">
+  <meta property="og:url" content="https://kniff.world/">
+  <meta property="og:image" content="https://kniff.world/og.png">
+  <link rel="canonical" href="https://kniff.world/">
+  <link rel="icon" href="/favicon.png" type="image/png">
+  <link rel="stylesheet" href="/src/academic/opening.css">
+  <title>kniff.world — Evan Kniffen</title>
+  <script>
+    let showOpening = true
+    try {
+      showOpening = !sessionStorage.getItem('kniff-opening-stamp-seen')
+    } catch {}
+    if (showOpening) document.documentElement.dataset.opening = 'loading'
+  </script>
+</head>
+<body>
+  <div id="site-opening" class="opening" aria-hidden="true">
+    <span class="opening-stock"></span>
+    <span class="opening-type wordmark-type"><span>kniff</span><span class="wordmark-dot"></span><span>world</span></span>
+    <span class="opening-pin"></span>
+  </div>
+  <div id="root" data-page="home"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
 </html>

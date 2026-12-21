@@ -429,7 +429,7 @@ export default function PlayPage() {
   return (
     <Page>
       <Header>
-        <Brand href="/">Moving-Cap Blackjack</Brand>
+        <Brand href="/">Sinusoidal Blackjack</Brand>
         <Chip $pulse={pulseNext}>
           T = {state.T}
           {state.nextTPreview && (
@@ -634,7 +634,7 @@ export default function PlayPage() {
       {howToOpen && (
         <ModalOverlay onClick={() => setHowToOpen(false)}>
           <ModalBody onClick={e => e.stopPropagation()}>
-            <h2>How to Play Moving-Cap Blackjack</h2>
+            <h2>How to Play Sinusoidal Blackjack</h2>
             <p>
               <strong>Goal:</strong> Get as close as possible to the current target T without going over.
             </p>

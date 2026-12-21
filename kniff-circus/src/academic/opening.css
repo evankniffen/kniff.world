@@ -1,0 +1,109 @@
+:root {
+  --print-stock: #f6f3eb;
+  --print-ink: #171717;
+}
+
+:root[data-theme="dusk"] {
+  --print-stock: #25201e;
+  --print-ink: #f7efe5;
+}
+
+.opening { display: none; }
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root[data-opening] .opening {
+    --opening-duration: 1040ms;
+    position: fixed;
+    z-index: 10;
+    inset: 0;
+    display: block;
+    overflow: hidden;
+    color: var(--print-ink);
+    pointer-events: none;
+  }
+
+  .opening-stock {
+    position: absolute;
+    inset: 0;
+    background: var(--print-stock);
+  }
+
+  .opening-stock::after {
+    position: absolute;
+    inset: 50% 0 auto;
+    border-bottom: 1px dashed currentColor;
+    opacity: .24;
+    content: "";
+  }
+
+  .opening-type {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    font-size: min(18vw, 34vh, 14rem);
+    transform: translate(-50%, -50%);
+  }
+
+  :root[data-opening="loading"] .opening {
+    animation: print-fallback 160ms 4s both;
+  }
+
+  :root[data-opening] .wordmark .wordmark-dot {
+    transform: none;
+    transition: none;
+  }
+
+  :root[data-opening="docking"] .opening-type .wordmark-dot,
+  :root[data-opening="docking"] .wordmark .wordmark-type { visibility: hidden; }
+
+  :root[data-opening="docking"] .opening-stock {
+    animation: stock-release var(--opening-duration) step-end both;
+  }
+
+  :root[data-opening="docking"] .opening-type {
+    animation: type-register var(--opening-duration) both;
+  }
+
+  :root[data-opening="docking"] .opening-pin {
+    position: absolute;
+    top: var(--pin-top);
+    left: var(--pin-left);
+    width: var(--pin-size);
+    height: var(--pin-size);
+    background: var(--print-red);
+    animation: period-dock var(--opening-duration) cubic-bezier(.58, 0, .26, 1) both;
+  }
+
+  @keyframes stock-release {
+    0% { opacity: 1; }
+    84%, 100% { opacity: 0; }
+  }
+
+  @keyframes type-register {
+    0%, 44% {
+      transform: translate(-50%, -50%);
+      animation-timing-function: cubic-bezier(.78, 0, .26, 1);
+    }
+    72% {
+      transform: translate(-50%, -50%)
+        translate(calc(var(--type-x) * .86), calc(var(--type-y) * .91)) rotate(-4deg) scale(var(--type-scale));
+      animation-timing-function: cubic-bezier(.24, .05, .28, 1);
+    }
+    84%, 100% {
+      transform: translate(-50%, -50%) translate(var(--type-x), var(--type-y)) scale(var(--type-scale));
+    }
+  }
+
+  @keyframes period-dock {
+    0%, 17% { transform: none; }
+    37% { transform: translateY(calc(var(--pin-size) * 1.48)) rotate(90deg); }
+    46% { transform: translateY(calc(var(--pin-size) * 1.19)) rotate(90deg); }
+    84%, 100% {
+      transform: translate(var(--dock-x), var(--dock-y)) scale(var(--dock-scale)) rotate(180deg);
+    }
+  }
+
+  @keyframes print-fallback { to { opacity: 0; } }
+}
+
+@media print { .opening { display: none !important; } }

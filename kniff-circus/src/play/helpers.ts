@@ -1,5 +1,5 @@
 // src/play/helpers.ts
-// Business logic helpers for Moving-Cap Blackjack
+// Business logic helpers for Sinusoidal Blackjack
 // These are pure functions. Keep behavior identical to the specification.
 
 // 1) RNG — uniform integer 1..10 using provided rng (seeded or Math.random fallback)

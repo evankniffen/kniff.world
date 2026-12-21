@@ -373,7 +373,7 @@ export const Hero: React.FC = () => {
                       </MenuItem>
                       <MenuItem as="a" href="/play/">
                         <CommandText>play</CommandText>
-                        <CommandDesc>- Play Moving-Cap Blackjack</CommandDesc>
+                        <CommandDesc>- Play Sinusoidal Blackjack</CommandDesc>
                       </MenuItem>
                     </NavigationMenu>
                     

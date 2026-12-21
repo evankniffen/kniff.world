@@ -1,0 +1,131 @@
+.wordmark-motion {
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 24px;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+@media (min-width: 761px) {
+  .wordmark-motion {
+    inset: calc(50% - 12px) auto auto calc(100% + 24px);
+    width: clamp(7rem, 14vw, 11rem);
+  }
+}
+
+.wordmark-motion::before {
+  position: absolute;
+  inset: 50% 9% auto;
+  border-top: 1px solid var(--rule);
+  opacity: var(--wordmark-spread, 0);
+  content: "";
+}
+
+.wordmark-motion > canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.motion-preview {
+  max-width: 100%;
+  min-height: 32px;
+  border: 1px solid var(--rule);
+  padding: 5px 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+.wordmark-motion:has(canvas)::before { display: none; }
+.wordmark-motion[data-animation="randomWalk"]::before { top: 50%; display: block; border-top-style: dashed; }
+
+@media (max-width: 760px) {
+  .wordmark-motion:has(canvas):not([data-animation="randomWalk"]) {
+    width: clamp(8rem, 44vw, 11rem);
+    height: 24px;
+  }
+}
+
+@media (min-width: 761px) {
+  .wordmark-motion:has(canvas) {
+    top: calc(50% - 24px);
+    height: 48px;
+    width: clamp(10rem, 27vw, 20rem);
+  }
+}
+
+@media (min-width: 761px) and (max-width: 900px) {
+  .wordmark-motion:has(canvas) { width: clamp(9rem, 21vw, 12rem); }
+}
+
+@media (max-width: 560px) {
+  .wordmark-motion,
+  .wordmark-motion:has(canvas):not([data-animation="randomWalk"]) {
+    inset: calc(50% - 12px) auto auto calc(100% + 12px);
+    width: min(10rem, calc(100vw - 2 * var(--page-gutter) - 8rem));
+  }
+}
+
+.wordmark-motion:is([data-animation="hilbertCurve"], [data-animation="gameOfLife"]):has(canvas) {
+  --study-height: 34px;
+  height: var(--study-height);
+}
+
+@media (min-width: 761px) {
+  .wordmark-motion:is([data-animation="hilbertCurve"], [data-animation="gameOfLife"]):has(canvas) {
+    --study-height: 58px;
+  }
+}
+
+@media (max-width: 560px), (min-width: 761px) {
+  .wordmark-motion:is([data-animation="hilbertCurve"], [data-animation="gameOfLife"]):has(canvas) {
+    top: calc(50% - var(--study-height) / 2);
+  }
+}
+
+.wordmark-motion > span {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--wordmark-dot-size);
+  height: var(--wordmark-dot-size);
+  background: currentColor;
+  opacity: calc(var(--wordmark-spread, 0) * .55);
+}
+
+.wordmark-motion > span:first-of-type {
+  z-index: 1;
+  color: var(--print-red);
+  width: calc(var(--wordmark-dot-size) * (1 + .22 * var(--wordmark-spread, 0)));
+  height: calc(var(--wordmark-dot-size) * (1 + .22 * var(--wordmark-spread, 0)));
+  border-radius: calc(50% * var(--wordmark-spread, 0));
+  opacity: 1;
+}
+
+.wordmark-motion > span::before {
+  position: absolute;
+  right: 50%;
+  top: 50%;
+  width: var(--braid-trace, 0px);
+  border-top: 1px solid currentColor;
+  opacity: .36;
+  transform: rotate(var(--braid-heading, 0rad));
+  transform-origin: right;
+  content: "";
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .wordmark[data-wordmark-moving] .wordmark-dot { visibility: hidden; }
+  .wordmark[data-wordmark-moving] + .wordmark-motion {
+    visibility: visible;
+    pointer-events: auto;
+    cursor: pointer;
+  }
+}
+
+@media print {
+  .wordmark[data-wordmark-moving] .wordmark-dot { visibility: visible; }
+  .wordmark-motion { display: none; }
+}

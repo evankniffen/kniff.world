@@ -1,18 +1,13 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, RouterProvider } from 'react-router-dom'
+import { CourseworkPage } from './academic/CourseworkPage'
+import { HomePage } from './academic/HomePage'
+import './academic/site.css'
 
-import './index.css'
-import App from './App.tsx'
-import PlayPage from './play/PlayPage.tsx'
+const root = document.getElementById('root')!
 
-const router = createBrowserRouter([
-  { path: '/', element: <App /> },
-  { path: '/play', element: <PlayPage /> },
-])
-
-createRoot(document.getElementById('root')!).render(
+createRoot(root).render(
   <StrictMode>
-    <RouterProvider router={router} />
+    {root.dataset.page === 'coursework' ? <CourseworkPage /> : <HomePage />}
   </StrictMode>,
 )

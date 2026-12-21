@@ -1,0 +1,69 @@
+:root {
+  color-scheme: light;
+  --theme-wash-duration: 880ms;
+  --theme-wash-easing: cubic-bezier(.32, .04, .26, .99);
+}
+:root[data-theme="dusk"] { color-scheme: dark; }
+
+.theme-toggle {
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.theme-toggle:hover { text-decoration-thickness: 2px; }
+.theme-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+
+.theme-toggle--compact {
+  width: 38px;
+  min-height: 38px;
+  border: 1px solid var(--play-border, currentColor);
+  text-decoration: none;
+}
+
+.theme-toggle--compact:hover { background: var(--play-surface-hover, transparent); }
+
+.theme-disc {
+  display: block;
+  width: .85em;
+  aspect-ratio: 1;
+  margin: auto;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  background: linear-gradient(125deg, currentColor 50%, transparent 50%);
+}
+
+:root[data-theme="dusk"] .theme-disc { transform: rotate(180deg); }
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root[data-theme-sweep]::view-transition { pointer-events: none; }
+
+  :root[data-theme-sweep]::view-transition-group(root),
+  :root[data-theme-sweep]::view-transition-old(root) { animation: none; }
+
+  :root[data-theme-sweep]::view-transition-old(root),
+  :root[data-theme-sweep]::view-transition-new(root) { mix-blend-mode: normal; }
+
+  :root[data-theme-sweep]::view-transition-new(root) {
+    mask: linear-gradient(109deg, black 42%, transparent 58%) no-repeat;
+    mask-size: 420% 100%;
+    animation: sunlight-sweep var(--theme-wash-duration) var(--theme-wash-easing) both;
+  }
+
+  :root[data-theme-sweep="daylight"]::view-transition-new(root) {
+    mask-image: linear-gradient(109deg, transparent 42%, black 58%);
+    animation-direction: reverse;
+  }
+
+  @keyframes sunlight-sweep {
+    from { mask-position: 100% 50%; }
+    to { mask-position: 0% 50%; }
+  }
+}

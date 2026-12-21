@@ -1,0 +1,92 @@
+.integrals-intro p {
+  color: var(--secondary-ink);
+  font-size: .9375rem;
+}
+
+.integral-round-nav {
+  display: grid;
+  justify-items: start;
+  gap: .38rem;
+  margin-block-start: 1.25rem;
+  font-size: .875rem;
+}
+
+@media (min-width: 1001px) {
+  .integrals-intro {
+    position: sticky;
+    inset-block-start: calc(var(--academic-header-height, 64px) + 1rem);
+  }
+}
+
+@media (max-width: 1000px) {
+  .integrals-page.layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 34px;
+  }
+
+  .integrals-page .integrals-intro { max-inline-size: 45ch; }
+
+  .integral-round-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .38rem .9rem;
+  }
+}
+
+.integral-round h2 { font-size: 1.125rem; }
+.integral-round h2[id],
+.integral-problem[id] { scroll-margin-block-start: .75rem; }
+
+.integral-round ol {
+  margin: 0;
+  padding-inline-start: 1.6rem;
+}
+
+.integral-problem { margin-block: .85rem; padding-inline-start: .18rem; }
+.integral-problem::marker { color: var(--secondary-ink); font-size: .875rem; font-variant-numeric: tabular-nums; }
+
+.integral-equation {
+  overflow-x: clip;
+  padding-block: .38rem;
+  scrollbar-width: thin;
+}
+
+.integral-equation:focus-visible { outline: 1px solid currentColor; outline-offset: 2px; }
+
+.integral-expression {
+  display: inline-block;
+  min-inline-size: max-content;
+  vertical-align: middle;
+  zoom: var(--integral-fit, 1);
+}
+
+@media screen and (max-width: 600px) and (hover: none) and (pointer: coarse) {
+  .integrals-page { overflow-x: clip; }
+  .integral-equation { overflow-x: auto; }
+  .integral-expression { zoom: 1; }
+}
+
+.integrals-page .katex { font-size: 1.08em; }
+.integral-expression .katex-display { margin: 0; text-align: start; }
+
+.integrals-commentary {
+  margin-block-start: 26px;
+  padding-block-start: 16px;
+  border-block-start: 1px solid var(--rule);
+  color: var(--secondary-ink);
+  font-size: .9375rem;
+}
+
+@media (max-width: 500px) {
+  .integral-round { font-size: .94rem; }
+}
+
+@media print {
+  .integrals-page { display: block; }
+  .integrals-intro { position: static; margin-block-end: 1.5rem; }
+  .integral-problem { break-inside: avoid; }
+  .integral-round h2 { break-after: avoid; }
+  .integral-equation { overflow: visible; }
+  .integral-expression { zoom: 1; }
+  #kniff-1 .katex { font-size: .8em; }
+}
