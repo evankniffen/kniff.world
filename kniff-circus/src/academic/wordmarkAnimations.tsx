@@ -65,7 +65,7 @@ export const wordmarkAnimations = {
   pipeDream: {
     label: 'Pipe dream', create: () => pipeDream,
     description: 'Crossings and elbows route the pipes through a grid. Their exit order records a permutation.',
-    reference: { label: 'Pipe dreams in SageMath', href: 'https://doc.sagemath.org/html/en/reference/combinat/sage/combinat/pipe_dream.html' },
+    reference: { label: 'Pipe dreams in the Symmetric Functions Catalog', href: 'https://www.symmetricfunctions.com/schubert.htm#schubertPipeDream' },
   },
   mirrorBilliards: {
     label: 'Mirror billiards', create: () => mirrorBilliards,
@@ -75,7 +75,7 @@ export const wordmarkAnimations = {
   keplerLaws: {
     label: 'Kepler’s laws', create: () => keplerLaws,
     description: 'Elliptical orbits share a focus. Equal-time sectors have equal area, and the larger orbit takes longer.',
-    reference: { label: 'Orbits and Kepler’s laws', href: 'https://science.nasa.gov/solar-system/orbits-and-keplers-laws/' },
+    reference: { label: 'Kepler’s laws interactive simulation', href: 'https://phet.colorado.edu/en/simulations/keplers-laws' },
   },
   threeBody: {
     label: 'Three-body problem', create: createThreeBody,
@@ -85,7 +85,7 @@ export const wordmarkAnimations = {
   gravityBasins: {
     label: 'Gravity basins', create: createGravityBasins,
     description: 'Particles start with the same velocity. Each shade marks which of three fixed masses captures them under gravity and drag.',
-    reference: { label: 'Basins of attraction', href: 'https://mathworld.wolfram.com/BasinofAttraction.html' },
+    reference: { label: 'Gravity Basins by 2swap', href: 'https://www.youtube.com/watch?v=LavXSS5Xtbg' },
   },
   shearEddies: {
     label: 'Navier–Stokes · Shear-layer eddy', create: createShearEddies,
