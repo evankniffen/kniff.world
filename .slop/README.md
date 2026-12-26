@@ -8,8 +8,10 @@ An isolated, no-dependency Cloudflare Worker application intended for `https://k
 - Shared access code **plus** one-time invitation/personal access keys (64 random hex characters). The short shared code is not sufficient to authenticate. Owner key and access code are server secrets; no production credentials are in source.
 - Content library: real private upload, streaming/range preview, download, deletion, file signatures, enforced file/user/global storage quotas.
 - CRUD for paid campaigns, partnership notes, social account records, production jobs, publishing plans, manually recorded post URLs/views, and pending/settled/reversed payouts.
-- A revocable local renderer device key. The included Python agent claims queued jobs, downloads authorized media, uses the previous free Python/FFmpeg renderer, uploads resulting media, and marks the job ready or failed. It does not run arbitrary commands from briefs.
-- Optional genuine YouTube OAuth and private test uploads. Google credentials, encryption secret and provider-side registration must be configured before use. Other networks are **tracked profiles**, not live OAuth connections; their product tags, publishing, revenue retrieval and campaign submissions are not implemented.
+- Batch production: local inbox catalog or private cloud sources, 1–12 distinct inputs per request and up to 20 non-overlapping clips per source. Speech-based highlight scoring or sequential selection; configurable trims, 1080×1920 output, center crop / blurred background / fit, three burned caption styles, short title overlays, audio normalization and commercial disclosures. The renderer processes only explicit structured jobs.
+- Local speech recognition using the free faster-whisper model, optional source-matching SRT files, caption sidecars, transcript-derived suggested titles and publishing CSVs. Local exports bypass the cloud storage limit. An optional authorized inbox watcher creates production jobs automatically and de-duplicates repeat submissions.
+- A revocable local renderer device key and account-isolated catalog. No arbitrary remote commands or filesystem paths are accepted.
+- Optional genuine YouTube OAuth and reviewed private batch uploads (up to 10/day per workspace, subject to provider quota). Persistent upload reservations prevent duplicate attempts and block uncertain retries. Google credentials, encryption secret and provider-side registration must be configured before use. Other networks are **tracked profiles**, not live OAuth connections; their product tags, publishing, revenue retrieval and campaign submissions are not implemented.
 - No false demo analytics, fake publishing statuses or payments. Scheduling entries are plans only; no public publishing in this version.
 
 ## Deployment (one-time, account owner / authorized deployment agent)
@@ -34,7 +36,7 @@ npx wrangler deploy
 
 Generate the owner key from a cryptographically secure generator (e.g. `openssl rand -hex 32`); keep it in your password manager. Wrangler commands may require a one-time account authorization. Use the owner key and shared gate together on `/slop`, then generate partner invites from Access. Do not share the owner key.
 
-Before real users join, verify the homepage and notable public pages are unchanged, both Worker routes resolve over HTTPS, anonymous /slop/api/me and /slop/app.js return 404, and invitations, media access, suspension and rendering work against actual D1. Route matching and Worker limits must be verified in the actual zone. The account credentials, DNS settings and D1 ID are not provided in source. The Worker fails closed when secrets or DB binding are missing. No actual Cloudflare deployment is performed by committing this folder.
+Before real users join, verify the homepage and notable public pages are unchanged, both Worker routes resolve over HTTPS, anonymous /slop/api/me and /slop/app.js return 404, and invitations, media access, suspension and rendering work against actual D1. Route matching and Worker limits must be verified in the actual zone. The account credentials, DNS settings and D1 ID are not provided in source. The Worker fails closed when secrets or DB binding are missing. No actual Cloudflare deployment is performed by committing this folder. If upgrading the previous version, rerun the idempotent schema command before deploying the new Worker; it adds local source and private upload tables without modifying existing records.
 
 ### YouTube (optional)
 
@@ -46,16 +48,36 @@ Create a Google Cloud OAuth web client with redirect URI `https://kniff.world/sl
 
 No personal YouTube passwords are collected. Access is OAuth, state + PKCE, and the refresh token is encrypted using AES-GCM with the per-connection ID as additional authenticated data. Private upload requires explicit consent and an audience designation. Disconnect attempts provider-side token revocation. Google OAuth and remote upload need live account testing; approval and quotas apply. Use Google account settings to revoke access if the integration is unavailable.
 
-### Local rendering
+### Local rendering: one-time setup
 
-Install Python, Pillow and FFmpeg/ffprobe (no paid services). In the signed-in dashboard: Production → Connect renderer → Generate key. In `runner/`:
+Install Python 3.11/3.12 and FFmpeg/ffprobe on the renderer computer (free). On Windows, double-click `runner/start_renderer.cmd` for a virtual environment, dependency install, one-time speech model download and launch. The script prompts for the renderer key; never put the key in Git. If FFmpeg is missing it prints the installation command. On macOS/Linux or for manual setup:
 
 ```sh
-python -m pip install -r requirements.txt
+cd runner
+python -m venv .venv
+# Activate your venv, then:
+python -m pip install -r requirements-captions.txt
+python setup_model.py
 python agent.py
 ```
 
-Paste your renderer key when prompted. Keep this computer awake. The agent requests only its own queued jobs, uses structured slide copy or authorized clip inputs, mutes clip audio unless authorized, and uploads supported output files to the originating account. It doesn't use a paid LLM or automatic URL ripping. The current clip selection uses time windows (and local renderer supports optional SRT); no subject tracking or automatic transcript generation is wired into the web runner. Render outputs are limited by available storage. A failed or interrupted job can be edited back to Queued after inspecting outputs; do not blindly retry uncertain uploads. Revoke a key or suspend the partner to stop future device requests. Run `python agent.py --once` for a single job.
+The default CPU-only base speech model uses local files after one download, no API, and no cloud transcription fees. Use `python setup_model.py --model tiny` for a smaller model or choose `small` for potentially better accuracy. Choose a new directory with `--output` and supply `agent.py --model PATH` if switching models. Review speech accuracy. If you already have SRT subtitles, only the lightweight Pillow dependency is needed; install `requirements.txt` and run the agent directly.
+
+In the signed-in dashboard: Production → Connect renderer → Generate key. Keep the process running. Put authorized long recordings in `runner/inbox/`. The dashboard lists only file names, sizes and content fingerprints, not their bytes. The renderer matches the ID to an actual file within the selected inbox and verifies the hash on processing; it never opens a server-supplied filesystem path. Select footage in Batch clips, choose settings and queue. Clips are saved permanently under `runner/exports/<job-id>/<render-id>/`; the dashboard displays the relative location. Each export includes the vertical MP4, timed SRT, ASS, manifest, and publishing CSV (titles, original description, disclosure and start/duration). The default local-only output does not consume D1 media space. Cloud and local mode uploads finished media until quota is reached and explicitly marks remaining output as Local ready. A model failure is not replaced with invented captions. No voice/music is added automatically. Optional matched SRT files should share the input basename. In captions mode Auto speech, a matching SRT takes precedence; Off disables subtitle rendering.
+
+### Fully automatic clipping inbox
+
+Opt in only for a folder whose entire contents are approved for the specified commercial-use rights. Example:
+
+```sh
+python agent.py --auto-rights "Owned footage from our production" --auto-count 6 --auto-seconds 35 --auto-retain-audio
+```
+
+Omit `--auto-retain-audio` unless all embedded audio is separately authorized. Add `--auto-description "Your context or commentary"` to provide meaningful review context, `--auto-captions Off` for non-speech videos, or specify a separate `--inbox` and `--exports`. Newly catalogued content is queued once per file fingerprint and preset; unchanged files aren't queued again on restarts. The local export directory has a small auto-queue ledger. Auto mode only renders, never uploads publicly. If the renderer goes offline while processing, inspect exports and requeue by creating a new job after checking the original. Local source listings expire after five minutes without an inventory refresh.
+
+### Publishing
+
+Use Media for private previews, download and management, or Social accounts → Private batch after the owner completes YouTube OAuth setup. Select distinct reviewed cloud videos, confirm the audience, and upload them privately in sequence (maximum 10/day per workspace). Actual video IDs and prior attempts are visible in Private upload history. Upload reservations prevent duplicate attempts for the same asset and channel; any uncertain result stops the batch and must be reconciled in YouTube Studio. All cloud limits still apply. YouTube must be configured and approved before the upload feature is usable. Other platforms use the MP4/CSV publishing package; platform-specific public posting, tags, monetization approvals, campaign submissions and automatic performance collection are not implemented. No platform rate-limit evasion, account rotation or repetitive public spam. Captions and reframing alone do not guarantee monetization or rights clearance.
 
 ## Local developer testing
 
@@ -63,8 +85,9 @@ Node 24+ has an included SQLite adapter for local backend tests, with no package
 ```sh
 node --test test/security.mjs
 node test/local.mjs
+# In a separate terminal, or run bash test/e2e.sh for both real renderer tests.
 ```
-Local preview: http://localhost:8765/slop (test-only in-memory database, access code `local-test-code`, test owner key: 64 lowercase 'a' characters; these are fake fixtures and never accepted by production). The preview binds to loopback only. Do not deploy this test harness or store real credentials in it. The server-side and agent tests use local SQLite, not live Cloudflare. Browser visual QA and live OAuth have not been completed in this environment.
+Local preview: http://localhost:8765/slop (test-only in-memory database, access code `local-test-code`, test owner key: 64 lowercase 'a' characters; these are fake fixtures and never accepted by production). The preview binds to loopback only. Do not deploy this test harness or store real credentials in it. The server-side and agent tests use local SQLite, not live Cloudflare. Tests cover local catalog scope, idempotent batch queueing, actual 1080×1920 captioned video rendering using a supplied SRT, and no duplicate auto-queue on repeat. The faster-whisper model installation/inference, full browser visual QA, Windows launcher and live OAuth have not been completed in this environment.
 
 ## Privacy and security boundaries
 

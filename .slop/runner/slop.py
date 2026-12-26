@@ -4,6 +4,7 @@ import argparse, csv, hashlib, json, math, os, re, shutil, sqlite3, subprocess, 
 from pathlib import Path
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+import clipper
 
 W,H=1080,1920
 ROOT=Path(__file__).resolve().parent
@@ -44,7 +45,7 @@ def asset(base,p):
     if not a.is_file(): raise ValueError(f"Missing asset: {a}")
     return a
 def digest(j,base):
-    h=hashlib.sha256(json.dumps(j,sort_keys=True,ensure_ascii=False).encode())
+    h=hashlib.sha256(("slop-v2:"+json.dumps(j,sort_keys=True,ensure_ascii=False)).encode())
     paths=[]
     if j['format']=='clip':
         paths.append(j['source'])
@@ -231,29 +232,29 @@ def do_render(j, base, out):
             count=int(j.get('max_clips',3));length=float(j.get('clip_seconds',30))
             if not 1<=count<=20 or not 3<=length<=180:raise ValueError("max_clips 1–20, clip_seconds 3–180")
             cues=transcript(asset(base,j['captions_srt'])) if j.get('captions_srt') else []
-            for i,(start,length) in enumerate(select_windows(duration,count,length,cues)):
+            if j.get('caption_mode')=='Auto speech' and not j.get('captions_srt'):
+                cues=clipper.transcribe(src,Path(j.get('model_path') or ROOT/'models'/'speech'))
+            if j.get('caption_mode')=='Provided SRT' and not j.get('captions_srt'):
+                raise ValueError("Provided SRT needs a subtitle file or pasted SRT.")
+            if j.get('caption_mode')=='Off':cues=[]
+            clip_rows=[]
+            left=float(j.get('trim_start') or 0);right=min(duration,float(j.get('trim_end') or duration))
+            if not (0<=left<right<=duration) or right-left<min(3,duration):raise ValueError('Invalid trim window.')
+            shifted=[(max(a,left)-left,min(b,right)-left,t) for a,b,t in cues if a<right and b>left]
+            windows=clipper.windows(right-left,length,count,shifted,j.get('selection','Highlights'))
+            for i,(relative,length) in enumerate(windows):
+                start=left+relative
                 p=folder/f'clip-{i+1:02}.mp4'
-                filters=f'scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1'
-                sidecar=folder/f'clip-{i+1:02}.srt'
-                if cues and write_srt(sidecar,cues,start,length):
-                    assets.append(sidecar)
-                # For commercial clips use an always-visible disclosure, in addition to the caption.
-                # Use a transparent PNG rather than injecting untrusted strings into a filter.
-                disclosure=folder/'disclosure.png'
-                if j.get('disclosure') and not disclosure.exists():
-                    banner=Image.new('RGBA',(W,160),(0,0,0,205));bd=ImageDraw.Draw(banner)
-                    block(bd,j['disclosure'],40,24,1000,112,44,'white',True);banner.save(disclosure)
-                cmd=['ffmpeg','-nostdin','-loglevel','error','-y','-ss',start,'-i',src,'-t',length]
-                if j.get('disclosure'):
-                    cmd+=['-i',disclosure,'-filter_complex',f'[0:v]{filters}[v];[v][1:v]overlay=0:0[out]','-map','[out]']
-                else:cmd+=['-map','0:v:0','-vf',filters]
-                cmd+=['-r','30']
-                # Preserve audio only when expressly confirmed cleared.
-                if j.get('retain_audio') is True:
-                    cmd+=['-map','0:a:0?','-c:a','aac','-b:a','128k']
-                else:cmd+=['-an']
-                cmd+=['-c:v','libx264','-preset','veryfast','-crf','22','-pix_fmt','yuv420p','-threads','2','-movflags','+faststart',p]
-                run(cmd);clips.append({'file':p.name,'start':round(start,3),'duration':verify_video(p)});assets.append(p)
+                sidecar=p.with_suffix('.srt')
+                if cues and write_srt(sidecar,cues,start,length):assets.append(sidecar)
+                burned=clipper.render(src,p,start,length,cues,j)
+                title=clipper.clip_title(cues,start,length,f'{j["title"]} - {i+1}')
+                actual=verify_video(p)
+                clips.append({'file':p.name,'start':round(start,3),'duration':actual,'title':title,'captions':bool(cues and sidecar.exists()),'overlays':burned})
+                assets.append(p)
+                clip_rows.append({'file':p.name,'title':title,'caption':j.get('caption',''),'disclosure':j.get('disclosure',''),'start_seconds':round(start,3),'duration_seconds':actual,'captions':bool(cues and sidecar.exists())})
+            with (folder/'publishing.csv').open('w',newline='',encoding='utf-8-sig') as f:
+                w=csv.DictWriter(f,fieldnames=['file','title','caption','disclosure','start_seconds','duration_seconds','captions']);w.writeheader();w.writerows({k:(chr(39)+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()} for row in clip_rows)
         dump(folder/'render_manifest.json',{'id':jid,'job':j,'files':[{'name':p.name,'bytes':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in assets],'video_outputs':clips,'created':now(),'publishing_status':'not_published'})
         caption='\n\n'.join(x for x in [str(j.get('caption',j['title'])),str(j.get('disclosure','')),str(j.get('affiliate_url',''))] if x)
         (folder/'caption.txt').write_text(caption,encoding='utf-8')

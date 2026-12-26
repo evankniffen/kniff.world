@@ -3,3 +3,9 @@
 .wrangler/
 *.sqlite*
 node_modules/
+__pycache__/
+runner/models/
+runner/inbox/
+runner/exports/
+
+runner/.venv/

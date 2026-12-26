@@ -1,4 +1,4 @@
-import urllib.request as u,urllib.parse as p,json,os,subprocess
+import urllib.request as u,urllib.parse as p,json,os,subprocess,tempfile
 class NoRedirect(u.HTTPRedirectHandler):
  def redirect_request(self,*args,**kwargs):return None
 op=u.build_opener(NoRedirect())
@@ -11,7 +11,8 @@ def api(path,method='GET',data=None):
  return json.loads(op.open(req).read())
 key=api('renderer','POST',{})['key']
 job=api('records/job','POST',{'title':'Integration test carousel','format':'carousel','slides':'One | Original text\nTwo | Original text','brief':'Demonstration','rights':'Original test content','status':'Queued','monetization':'none'})
-subprocess.run(['python',str(__import__('pathlib').Path(__file__).resolve().parents[1]/'runner'/'agent.py'),'--url',base+'/slop','--local-test','--once'],env={**os.environ,'SLOP_AGENT_KEY':key},check=True)
+with tempfile.TemporaryDirectory() as tmp:
+ subprocess.run(['python',str(__import__('pathlib').Path(__file__).resolve().parents[1]/'runner'/'agent.py'),'--url',base+'/slop','--local-test','--once','--inbox',tmp+'/inbox','--exports',tmp+'/exports'],env={**os.environ,'SLOP_AGENT_KEY':key},check=True)
 jobs=api('records/job');result=next(x for x in jobs if x['id']==job['id'])
 assert result['status']=='Ready',result
 assert len(result['outputs'])==2
