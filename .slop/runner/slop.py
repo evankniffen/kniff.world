@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Free, local, offline-first content production and publishing queue."""
+import argparse, csv, hashlib, json, math, os, re, shutil, sqlite3, subprocess, sys, tempfile, urllib.request, urllib.parse, time
+from pathlib import Path
+from datetime import datetime, timezone
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+W,H=1080,1920
+ROOT=Path(__file__).resolve().parent
+
+def now(): return datetime.now(timezone.utc).isoformat()
+def load(p): return json.loads(Path(p).read_text(encoding="utf-8"))
+def dump(p,obj): Path(p).write_text(json.dumps(obj,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
+def run(args): return subprocess.run([str(a) for a in args],check=True,capture_output=True,text=True)
+def verify_tools():
+    for name in ('ffmpeg','ffprobe'):
+        if not shutil.which(name): raise ValueError(f"Install {name} and add it to PATH.")
+def validate(j):
+    if j.get("format") not in ('carousel','promo','clip'): raise ValueError("format must be carousel, promo, or clip")
+    if not isinstance(j.get("title"),str) or not j["title"].strip(): raise ValueError("title required")
+    r=j.get("rights",{})
+    if r.get("basis") not in ('owned','licensed','public_domain','campaign_authorized') or r.get("commercial_use") is not True or not str(r.get("evidence","")).strip():
+        raise ValueError("Provide a documented commercial-use rights basis and evidence for every input, including embedded sound.")
+    if j.get("monetization") not in ('none','paid_campaign','affiliate'): raise ValueError("monetization must be none, paid_campaign, or affiliate")
+    if j["monetization"] != "none":
+        if not str(j.get("offer_id","")).strip(): raise ValueError("offer_id required for commercial jobs")
+        if not str(j.get("disclosure","")).strip(): raise ValueError("disclosure required for commercial jobs")
+    if j['format'] in ('carousel','promo'):
+        slides=j.get("slides")
+        if not isinstance(slides,list) or not 2<=len(slides)<=10: raise ValueError("Provide 2–10 distinct slides.")
+        for s in slides:
+            if not isinstance(s,dict) or not s.get('heading'): raise ValueError("Each slide needs a heading.")
+    if j['format']=='clip' and not isinstance(j.get("source"),str): raise ValueError("clip source must be a local media path")
+def db_connect(out):
+    out.mkdir(parents=True,exist_ok=True)
+    c=sqlite3.connect(out/'queue.sqlite3')
+    c.row_factory=sqlite3.Row
+    c.execute("""CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, title TEXT, format TEXT, status TEXT, created TEXT, output_dir TEXT, offer_id TEXT, monetization TEXT, rights_evidence TEXT, error TEXT)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS results(job_id TEXT, platform TEXT, url TEXT NOT NULL UNIQUE, views INTEGER, settled_cents INTEGER, updated TEXT, PRIMARY KEY(job_id,platform,url), FOREIGN KEY(job_id) REFERENCES jobs(id))""")
+    c.commit()
+    return c
+def asset(base,p):
+    a=(base/str(p)).resolve()
+    if not a.is_file(): raise ValueError(f"Missing asset: {a}")
+    return a
+def digest(j,base):
+    h=hashlib.sha256(json.dumps(j,sort_keys=True,ensure_ascii=False).encode())
+    paths=[]
+    if j['format']=='clip':
+        paths.append(j['source'])
+        if j.get('captions_srt'): paths.append(j['captions_srt'])
+    for slide in j.get('slides',[]):
+        if slide.get('image'): paths.append(slide['image'])
+    for p in paths:
+        with asset(base,p).open('rb') as f:
+            for chunk in iter(lambda:f.read(1048576),b''):h.update(chunk)
+    return h.hexdigest()[:20]
+def font(size,bold=False):
+    paths=[os.getenv('SLOP_FONT_BOLD' if bold else 'SLOP_FONT'), 
+           '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf' if bold else '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+           'C:/Windows/Fonts/arialbd.ttf' if bold else 'C:/Windows/Fonts/arial.ttf',
+           '/System/Library/Fonts/Supplemental/Arial Bold.ttf' if bold else '/System/Library/Fonts/Supplemental/Arial.ttf']
+    for p in paths:
+        if p and Path(p).is_file():return ImageFont.truetype(p,size)
+    return ImageFont.load_default(size=size)
+def fit(draw, text, max_width, max_height, start, min_size=27,bold=False):
+    text=' '.join(str(text).split())
+    for size in range(start,min_size-1,-3):
+        f=font(size,bold); lines=[];cur=''
+        for word in text.split():
+            if draw.textlength(word,font=f)>max_width:
+                cur2=''
+                for char in word:
+                    if cur2 and draw.textlength(cur2+char,font=f)>max_width:
+                        if cur:lines.append(cur);cur=''
+                        lines.append(cur2);cur2=char
+                    else:cur2+=char
+                word=cur2
+            cand=(cur+' '+word).strip()
+            if cur and draw.textlength(cand,font=f)>max_width:
+                lines.append(cur);cur=word
+            else:cur=cand
+        if cur:lines.append(cur)
+        s='\n'.join(lines)
+        bbox=draw.multiline_textbbox((0,0),s,font=f,spacing=round(size*.2))
+        if bbox[2]-bbox[0]<=max_width and bbox[3]-bbox[1]<=max_height:
+            return s,f,round(size*.2)
+    raise ValueError("Text too long for template; shorten copy.")
+def block(d,t,x,y,w,h,size,color,bold=False):
+    s,f,spacing=fit(d,t,w,h,size,bold=bold)
+    bbox=d.multiline_textbbox((0,0),s,font=f,spacing=spacing)
+    d.multiline_text((x-bbox[0],y-bbox[1]),s,font=f,spacing=spacing,fill=color)
+def render_slide(s, j, index, total, target, base):
+    themes=[('#15262C','#F0F4ED','#BAE67E'),('#272237','#FAF5EF','#F8BA72'),('#F1EEE6','#222831','#346D5A')]
+    bg,fg,accent=themes[int(j.get('theme',0))%len(themes)]
+    im=Image.new('RGB',(W,H),bg);d=ImageDraw.Draw(im)
+    d.rounded_rectangle((90,150,990,180),radius=15,fill=accent)
+    d.text((90,212),str(j.get('series','DISCOVER'))[:40].upper(),font=font(31,True),fill=accent)
+    d.text((990,212),f'{index+1:02}/{total:02}',font=font(31),fill=accent,anchor='ra')
+    if s.get('image'):
+        with Image.open(asset(base,s['image'])) as photo:
+            photo=ImageOps.fit(ImageOps.exif_transpose(photo).convert('RGB'),(900,640))
+            im.paste(photo,(90,330))
+        block(d,s['heading'],90,1020,900,285,78,fg,True)
+        body_y,body_h=1340,275
+    else:
+        block(d,s['heading'],90,380,900,610,120,fg,True)
+        d.rectangle((90,1075,270,1087),fill=accent)
+        body_y,body_h=1155,460
+    block(d,s.get('body',''),90,body_y,900,body_h,54,fg)
+    if j.get('disclosure'):
+        block(d,j['disclosure'],90,1700,900,110,38,accent,True)
+    im.save(target,quality=94)
+def srt_time(seconds):
+    ms=round(max(0,seconds)*1000); h,ms=divmod(ms,3600000); m,ms=divmod(ms,60000); sec,ms=divmod(ms,1000)
+    return f"{h:02}:{m:02}:{sec:02},{ms:03}"
+def write_srt(path,cues,start=0,duration=None):
+    end=float('inf') if duration is None else start+duration
+    selected=[(max(a,start)-start,min(b,end)-start,t) for a,b,t in cues if a<end and b>start]
+    path.write_text(''.join(f"{i+1}\n{srt_time(a)} --> {srt_time(b)}\n{t}\n\n" for i,(a,b,t) in enumerate(selected)),encoding='utf-8')
+    return bool(selected)
+def fetch_media(url,target,rights_evidence,max_mb):
+    if not rights_evidence.strip():raise ValueError("Commercial-use permission evidence required.")
+    u=urllib.parse.urlsplit(url)
+    if u.scheme!='https' or not u.hostname or u.username or u.password:raise ValueError("Use a direct HTTPS media URL from an authorized provider.")
+    if target.exists():raise ValueError("Refusing to overwrite existing file.")
+    if not 1<=max_mb<=1024:raise ValueError("max-mb must be 1–1024")
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*args,**kwargs):return None
+    opener=urllib.request.build_opener(NoRedirect())
+    target.parent.mkdir(parents=True,exist_ok=True)
+    tmp=target.with_name(target.name+'.part')
+    if tmp.exists():raise ValueError('Existing partial download; inspect/remove it first.')
+    try:
+        with opener.open(urllib.request.Request(url,headers={'User-Agent':'SLOP-local/0.1'}),timeout=15) as response, tmp.open('xb') as f:
+            ctype=response.headers.get_content_type()
+            if not (ctype.startswith('video/') or ctype=='application/octet-stream'):raise ValueError("URL did not serve a direct video; webpage ripping is unsupported.")
+            total=0
+            while chunk:=response.read(1024*1024):
+                total+=len(chunk)
+                if total>max_mb*1024*1024:raise ValueError("Media exceeds configured byte limit.")
+                f.write(chunk)
+        verify_tools();probe(tmp);tmp.rename(target)
+        dump(target.with_name(target.name+'.rights.json'),{'url':url,'rights_evidence':rights_evidence,'imported':now()})
+        print(f"Imported {target}")
+    finally:
+        if tmp.exists():tmp.unlink()
+def local_transcribe(source,model_path,output):
+    if output.exists():raise ValueError("Refusing to overwrite transcript")
+    if not model_path.is_dir():raise ValueError("Supply an existing local faster-whisper model directory.")
+    from faster_whisper import WhisperModel
+    model=WhisperModel(str(model_path),device='cpu',compute_type='int8',local_files_only=True)
+    segments,_=model.transcribe(str(source),vad_filter=True)
+    output.parent.mkdir(parents=True,exist_ok=True);write_srt(output,[(x.start,x.end,x.text.strip()) for x in segments])
+    print(f"Wrote {output}")
+def probe(path):
+    meta=json.loads(run(['ffprobe','-v','error','-show_streams','-show_format','-of','json',path]).stdout)
+    if not any(s.get('codec_type')=='video' for s in meta['streams']):raise ValueError("Source has no video stream.")
+    duration=float(meta['format']['duration'])
+    if not math.isfinite(duration) or duration<=0:raise ValueError("Invalid duration.")
+    return duration
+def timestamps(s):
+    v=s.replace(',','.').split(':')
+    return int(v[0])*3600+int(v[1])*60+float(v[2])
+def transcript(path):
+    cues=[]
+    for b in re.split(r'\n\s*\n',Path(path).read_text(encoding='utf-8-sig').replace('\r','').strip()):
+        lines=b.splitlines()
+        timing=next((i for i,x in enumerate(lines) if '-->' in x),None)
+        if timing is None:continue
+        a,z=[x.strip().split(' ')[0] for x in lines[timing].split('-->',1)]
+        cues.append((timestamps(a),timestamps(z),' '.join(lines[timing+1:])))
+    return cues
+def select_windows(duration, count, length, cues):
+    length=min(length,duration)
+    starts=sorted({0.0,*[float(i) for i in range(0, max(1,int(duration-length)+1), max(1,int(length/2)))],*[max(0,min(a,duration-length)) for a,_,_ in cues]})
+    def score(start):
+        text=' '.join(t for a,b,t in cues if a<start+length and b>start)
+        words=re.findall(r"\b\w+\b",text.lower())
+        return len(set(words))+4*text.count('?')+2*sum(1 for q in ('why','how','because','never','first','most','best') if q in set(words))
+    selected=[]
+    for s in sorted(starts,key=lambda x:(-score(x),x)):
+        if any(max(0,min(s+length,t+length)-max(s,t))>length*.1 for t in selected):continue
+        selected.append(s)
+        if len(selected)==count:break
+    return sorted([(s,min(length,duration-s)) for s in selected])
+def verify_video(p):
+    d=probe(p)
+    raw=json.loads(run(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=width,height','-of','json',p]).stdout)
+    v=raw['streams'][0]
+    if (v['width'],v['height'])!=(W,H):raise ValueError("Not 1080x1920.")
+    return round(d,3)
+def make_promo(folder, slides, j):
+    seconds=float(j.get('seconds_per_slide',3))
+    if not 1<=seconds<=10:raise ValueError("seconds_per_slide must be 1–10.")
+    files=[]
+    for i,p in enumerate(slides):
+        target=folder/f'part-{i:02}.mp4'
+        run(['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-y','-loop','1','-i',p,'-t',seconds,'-r','30','-c:v','libx264','-preset','veryfast','-crf','22','-pix_fmt','yuv420p','-threads','2',target])
+        files.append(target)
+    concat=folder/'concat.txt';concat.write_text(''.join("file '"+p.name+"'\n" for p in files))
+    target=folder/'promo.mp4'
+    run(['ffmpeg','-nostdin','-loglevel','error','-y','-f','concat','-safe','1','-i',concat,'-c','copy','-movflags','+faststart',target])
+    for p in files:p.unlink()
+    concat.unlink()
+    return target
+def do_render(j, base, out):
+    validate(j); verify_tools() if j['format']!='carousel' else None
+    jid=digest(j,base);c=db_connect(out);folder=out/jid
+    old=c.execute('SELECT status FROM jobs WHERE id=?',(jid,)).fetchone()
+    if old and old['status']=='ready' and (folder/'render_manifest.json').exists():
+        manifest=load(folder/'render_manifest.json')
+        for item in manifest['files']:
+            p=folder/item['name']
+            if not p.is_file() or p.stat().st_size!=item['bytes'] or hashlib.sha256(p.read_bytes()).hexdigest()!=item['sha256']:
+                c.close();raise ValueError(f"Existing output failed integrity check: {p}")
+        c.close();print(f"EXISTS {jid} {folder}");return jid
+    if folder.exists(): raise ValueError(f"Existing partial job directory {folder}; inspect before removing/retrying.")
+    folder.mkdir()
+    c.execute('INSERT OR REPLACE INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?)',
+        (jid,j['title'],j['format'],'rendering',now(),str(folder.resolve()),str(j.get('offer_id','')),j['monetization'],str(j['rights']['evidence']),None));c.commit()
+    try:
+        assets=[];clips=[]
+        if j['format'] in ('carousel','promo'):
+            for i,s in enumerate(j['slides']):
+                p=folder/f'slide-{i+1:02}.jpg';render_slide(s,j,i,len(j['slides']),p,base);assets.append(p)
+            if j['format']=='promo':
+                p=make_promo(folder,assets,j);clips.append({'file':p.name,'duration':verify_video(p)});assets.append(p)
+        else:
+            src=asset(base,j['source']);duration=probe(src)
+            count=int(j.get('max_clips',3));length=float(j.get('clip_seconds',30))
+            if not 1<=count<=20 or not 3<=length<=180:raise ValueError("max_clips 1–20, clip_seconds 3–180")
+            cues=transcript(asset(base,j['captions_srt'])) if j.get('captions_srt') else []
+            for i,(start,length) in enumerate(select_windows(duration,count,length,cues)):
+                p=folder/f'clip-{i+1:02}.mp4'
+                filters=f'scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1'
+                sidecar=folder/f'clip-{i+1:02}.srt'
+                if cues and write_srt(sidecar,cues,start,length):
+                    assets.append(sidecar)
+                # For commercial clips use an always-visible disclosure, in addition to the caption.
+                # Use a transparent PNG rather than injecting untrusted strings into a filter.
+                disclosure=folder/'disclosure.png'
+                if j.get('disclosure') and not disclosure.exists():
+                    banner=Image.new('RGBA',(W,160),(0,0,0,205));bd=ImageDraw.Draw(banner)
+                    block(bd,j['disclosure'],40,24,1000,112,44,'white',True);banner.save(disclosure)
+                cmd=['ffmpeg','-nostdin','-loglevel','error','-y','-ss',start,'-i',src,'-t',length]
+                if j.get('disclosure'):
+                    cmd+=['-i',disclosure,'-filter_complex',f'[0:v]{filters}[v];[v][1:v]overlay=0:0[out]','-map','[out]']
+                else:cmd+=['-map','0:v:0','-vf',filters]
+                cmd+=['-r','30']
+                # Preserve audio only when expressly confirmed cleared.
+                if j.get('retain_audio') is True:
+                    cmd+=['-map','0:a:0?','-c:a','aac','-b:a','128k']
+                else:cmd+=['-an']
+                cmd+=['-c:v','libx264','-preset','veryfast','-crf','22','-pix_fmt','yuv420p','-threads','2','-movflags','+faststart',p]
+                run(cmd);clips.append({'file':p.name,'start':round(start,3),'duration':verify_video(p)});assets.append(p)
+        dump(folder/'render_manifest.json',{'id':jid,'job':j,'files':[{'name':p.name,'bytes':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in assets],'video_outputs':clips,'created':now(),'publishing_status':'not_published'})
+        caption='\n\n'.join(x for x in [str(j.get('caption',j['title'])),str(j.get('disclosure','')),str(j.get('affiliate_url',''))] if x)
+        (folder/'caption.txt').write_text(caption,encoding='utf-8')
+        c.execute("UPDATE jobs SET status='ready' WHERE id=?",(jid,));c.commit()
+        print(f"READY {jid} {folder} ({len(assets)} assets)")
+        return jid
+    except Exception as e:
+        c.execute("UPDATE jobs SET status='failed', error=? WHERE id=?",(str(e),jid));c.commit();raise
+    finally:c.close()
+def report(out):
+    c=db_connect(out)
+    rows=c.execute('SELECT j.*, COALESCE(SUM(r.views),0) views, COALESCE(SUM(r.settled_cents),0) settled_cents FROM jobs j LEFT JOIN results r ON j.id=r.job_id GROUP BY j.id ORDER BY j.created DESC').fetchall()
+    c.close()
+    if rows:
+        with (out/'queue.csv').open('w',newline='',encoding='utf-8') as f:
+            w=csv.DictWriter(f,fieldnames=rows[0].keys());w.writeheader();w.writerows(map(dict,rows))
+    else:(out/'queue.csv').write_text('id,title,format,status,views,settled_cents\n')
+    print(json.dumps([dict(r) for r in rows],indent=2))
+def log_result(out,args):
+    c=db_connect(out)
+    if not c.execute('SELECT 1 FROM jobs WHERE id=? AND status=?',(args.job,'ready')).fetchone():raise ValueError('Unknown or incomplete job')
+    if args.views<0 or args.settled_cents<0:raise ValueError('views and settled cents must be nonnegative')
+    existing=c.execute('SELECT job_id,platform FROM results WHERE url=?',(args.url,)).fetchone()
+    if existing and (existing['job_id'],existing['platform'])!=(args.job,args.platform):raise ValueError('Post URL is already assigned to a different job/platform.')
+    c.execute('INSERT INTO results VALUES(?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET views=excluded.views, settled_cents=excluded.settled_cents, updated=excluded.updated WHERE results.job_id=excluded.job_id AND results.platform=excluded.platform',(args.job,args.platform,args.url,args.views,args.settled_cents,now()))
+    c.commit();c.close()
+def watch_jobs(directory,out,interval):
+    if not 5<=interval<=3600:raise ValueError("interval must be 5–3600 seconds")
+    directory.mkdir(parents=True,exist_ok=True);seen={}
+    print(f"Watching {directory.resolve()} (Ctrl+C to stop)",flush=True)
+    try:
+        while True:
+            for f in sorted(directory.glob('*.json')):
+                try:
+                    stat=f.stat();stamp=(stat.st_mtime_ns,stat.st_size)
+                    if seen.get(f)==stamp:continue
+                    try:do_render(load(f),f.parent,out)
+                    except Exception as e:
+                        print(f"JOB ERROR {f.name}: {e}",file=sys.stderr,flush=True)
+                    seen[f]=stamp
+                except OSError as e:print(e,file=sys.stderr)
+            time.sleep(interval)
+    except KeyboardInterrupt:print("Stopped")
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--out',type=Path,default=Path('output'))
+    sub=p.add_subparsers(dest='cmd',required=True)
+    r=sub.add_parser('render');r.add_argument('job',type=Path)
+    f=sub.add_parser('fetch');f.add_argument('url');f.add_argument('target',type=Path);f.add_argument('--rights-evidence',required=True);f.add_argument('--max-mb',type=int,default=250)
+    t=sub.add_parser('transcribe');t.add_argument('source',type=Path);t.add_argument('model',type=Path);t.add_argument('output',type=Path)
+    b=sub.add_parser('batch');b.add_argument('directory',type=Path)
+    w=sub.add_parser('watch');w.add_argument('directory',type=Path);w.add_argument('--interval',type=int,default=30)
+    sub.add_parser('queue')
+    l=sub.add_parser('result');l.add_argument('--job',required=True);l.add_argument('--platform',required=True);l.add_argument('--url',required=True);l.add_argument('--views',type=int,required=True);l.add_argument('--settled-cents',type=int,required=True)
+    a=p.parse_args()
+    try:
+        if a.cmd=='fetch':fetch_media(a.url,a.target,a.rights_evidence,a.max_mb)
+        elif a.cmd=='transcribe':local_transcribe(a.source,a.model,a.output)
+        elif a.cmd=='render':do_render(load(a.job),a.job.parent,a.out)
+        elif a.cmd=='batch':
+            for f in sorted(a.directory.glob('*.json')):do_render(load(f),f.parent,a.out)
+        elif a.cmd=='watch':watch_jobs(a.directory,a.out,a.interval)
+        elif a.cmd=='queue':report(a.out)
+        else:log_result(a.out,a)
+    except (ValueError, OSError, subprocess.CalledProcessError, json.JSONDecodeError, ImportError) as e:
+        print(f"ERROR: {e}",file=sys.stderr);return 1
+    return 0
+if __name__=='__main__':sys.exit(main())
