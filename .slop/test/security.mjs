@@ -15,7 +15,7 @@ async function partner(e,ownerCookie){
  const [join,c]=await signIn(e,invite);assert.equal(join.status,200);assert.ok(c);const html=await join.text();const personal=html.match(/<code>([a-f0-9]{64})<\/code>/)[1];assert.notEqual(personal,invite);return{c,personal,invite}
 }
 test('Anonymous responses, secret fail-closed, and session controls',async()=>{
- const e=env();const r=await request(e,'/slop');assert.equal(r.status,200);assert.match(await r.text(),/Private access/);assert.match(r.headers.get('x-robots-tag'),/noindex/);assert.match(r.headers.get('cache-control'),/no-store/);
+ const e=env();const r=await request(e,'/slop');assert.equal(r.status,200);assert.match(await r.text(),/Private access/);assert.match(r.headers.get('x-robots-tag'),/noindex/);assert.match(r.headers.get('cache-control'),/no-store/);assert.equal(r.headers.get('referrer-policy'),'same-origin');
  for(const p of ['/slop/app.js','/slop/styles.css','/slop/api/me','/slop/api/assets','/slop/api/records/channel','/','/slopxyz'])assert.equal((await request(e,p)).status,404);
  assert.equal((await request({...e,SLOP_OWNER_KEY:''},'/slop')).status,404);
  assert.equal((await signIn(e,key,'wrong'))[0].status,401);
@@ -23,6 +23,16 @@ test('Anonymous responses, secret fail-closed, and session controls',async()=>{
  assert.equal((await call(e,'me',{cookie:c})).status,200);
  assert.equal((await request(e,'/slop/app.js',{cookie:c})).status,200);
  assert.equal((await call(e,'logout',{method:'POST',cookie:c})).status,200);assert.equal((await call(e,'me',{cookie:c})).status,404)
+});
+test('Login accepts the same-origin browser form and rejects foreign or opaque origins',async()=>{
+ const e=env();const body=new URLSearchParams({code:e.SLOP_GATE,key});
+ for(const origin of ['null','https://evil.example','https://www.kniff.world']){
+  assert.equal((await request(e,'/slop/access',{method:'POST',raw:true,body,origin})).status,403);
+ }
+ const missing=await worker.fetch(new Request(e.ORIGIN+'/slop/access',{method:'POST',body}),e);
+ assert.equal(missing.status,403);
+ const good=await request(e,'/slop/access',{method:'POST',raw:true,body,origin:e.ORIGIN});
+ assert.equal(good.status,303);assert.match(good.headers.get('set-cookie'),/HttpOnly; Secure/);
 });
 test('Invites are single use; partner workspaces and IDOR isolation',async()=>{
  const e=env(),[,a]=await signIn(e);const {c:b,invite}=await partner(e,a);
