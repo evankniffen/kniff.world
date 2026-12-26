@@ -1,8 +1,9 @@
 """Offline clipping engine: explicit inputs, speech-based selection and burned captions."""
 from __future__ import annotations
-import json, math, os, re, subprocess, textwrap, bisect, functools, tempfile, time
+import json, math, os, re, subprocess, textwrap, functools, tempfile, time, copy
+from collections import OrderedDict
 from pathlib import Path
-import highlights, framing
+import highlights, framing, publishing
 
 class TimedCues(list):
     def __init__(self):
@@ -58,10 +59,15 @@ def slice_cues(cues,start,length,relative=False,strict=False):
     result.groups.sort(key=lambda g:g[0][0])
     return result
 
+def worker_threads(limit=6):
+    try:available=len(os.sched_getaffinity(0))
+    except (AttributeError,OSError):available=os.cpu_count() or 2
+    return max(1,min(limit,available))
+
 @functools.lru_cache(maxsize=1)
 def speech_model(model_path: str):
     from faster_whisper import WhisperModel
-    return WhisperModel(model_path,device='cpu',compute_type='int8',local_files_only=True,cpu_threads=max(1,min(4,os.cpu_count() or 2)),num_workers=1)
+    return WhisperModel(model_path,device='cpu',compute_type='int8',local_files_only=True,cpu_threads=worker_threads(8),num_workers=1)
 
 # Decode the audio with the FFmpeg installation we have already verified.
 # This avoids relying on the PyAV av.open API, which removed metadata_errors
@@ -154,6 +160,32 @@ def transcribe(source: Path, model_path: Path, checkpoint=None):
     cues.groups.sort(key=lambda g:g[0][0])
     return cues
 
+# Keep only the most recent completed transcripts in renderer memory, not
+# on disk. Reuse only when the renderer has verified the source content hash;
+# include model file state so a newly installed model invalidates the cache.
+_transcript_cache=OrderedDict()
+def transcribe_cached(source,model_path,checkpoint=None,source_hash=None):
+    if not source_hash or not model_path.is_dir():
+        return transcribe(source,model_path,checkpoint)
+    model_path=model_path.resolve()
+    try:
+        state=tuple(sorted((str(p.relative_to(model_path)),p.stat().st_size,p.stat().st_mtime_ns) for p in model_path.rglob('*') if p.is_file()))
+    except OSError:
+        return transcribe(source,model_path,checkpoint)
+    if not state:return transcribe(source,model_path,checkpoint)
+    key=(source_hash,str(model_path),state)
+    if key in _transcript_cache:
+        _transcript_cache.move_to_end(key)
+        if checkpoint:checkpoint('Reusing verified local transcript',29)
+        return copy.deepcopy(_transcript_cache[key])
+    result=transcribe(source,model_path,checkpoint)
+    # Limit both entry count and text length for large podcasts.
+    if len(result)<=15000:
+        _transcript_cache[key]=copy.deepcopy(result)
+        while len(_transcript_cache)>2:_transcript_cache.popitem(last=False)
+    return result
+
+
 def windows(duration,length,count,cues,mode):
     """Compatibility wrapper. New selection carries transparent editorial metadata."""
     return [(x.start,x.length) for x in highlights.select(duration,length,count,cues,mode)]
@@ -167,11 +199,23 @@ def safe_text(s):
     # Strip ASS override syntax and controls entirely, preserving visible source text.
     return ' '.join(re.sub(r'[{}\\\x00-\x1f]',' ',str(s)).split())[:500]
 
-def ass_file(p,cues,start,length,style,hook,disclosure):
+def ass_file(p,cues,start,length,style,hook,disclosure,profile='Universal'):
+    settings=publishing.profile_for(profile)
+    native=style=='Native'
+    if native:style=settings['caption']
     styles={'Bold':('67','&H00FFFFFF','&H00000000','5','1'),
             'Clean':('55','&H00FFFFFF','&H00000000','3','1'),
             'Yellow':('60','&H0000EEFF','&H00000000','4','1')}
     size,fg,outline,border,shadow=styles[style]
+    if native:
+        size=str(settings['size'])
+        # Readable bright, outlined captions; active word uses the profile hue.
+        fg='&H00FFFFFF'
+    margin=settings['margin']
+    caption_width=settings['width'] if native else 23
+    accent=settings['accent'] if native else '&H0000E8FF&'
+    # Keep titles inside the conservative safe zone, including paid disclosure.
+    hook_margin=350 if disclosure else 295
     header=f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -180,9 +224,9 @@ WrapStyle: 2
 ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Caption,Arial,{size},{fg},&H00FFFFFF,{outline},&H60000000,-1,0,0,0,100,100,0,0,1,{border},{shadow},2,90,125,420,1
-Style: Hook,Arial,52,&H00FFFFFF,&H00FFFFFF,&H00000000,&H60000000,-1,0,0,0,100,100,0,0,1,3,1,8,100,100,270,1
-Style: Disclosure,Arial,34,&H00FFFFFF,&H00FFFFFF,&H00000000,&H60000000,-1,0,0,0,100,100,0,0,1,3,0,8,70,70,75,1
+Style: Caption,Arial,{size},{fg},&H00FFFFFF,{outline},&H60000000,-1,0,0,0,100,100,0,0,1,{border},{shadow},2,80,170,{margin},1
+Style: Hook,Arial,54,&H00FFFFFF,&H00FFFFFF,&H50000000,&H50000000,-1,0,0,0,100,100,0,0,3,12,0,8,90,175,{hook_margin},1
+Style: Disclosure,Arial,34,&H00FFFFFF,&H00FFFFFF,&H00000000,&H60000000,-1,0,0,0,100,100,0,0,1,3,0,8,70,160,265,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
@@ -203,11 +247,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             default=52 if sty=='Hook' else 34
             fit=min(default,max(18,int(available/max(1,len(chunks))/1.2)))
             if fit<default:size_override=r'{\fs'+str(fit)+'}'
-        emit(a,b,sty,size_override+r'\N'.join(chunks))
+        emit(a,b,sty,size_override+(r'{\fad(65,100)}' if native and sty=='Hook' else '')+r'\N'.join(chunks))
     def blocks(a,b,t):
         text=safe_text(t)
-        wrapped=textwrap.wrap(text,width=23,break_long_words=True,break_on_hyphens=False)
-        cards=[r'\N'.join(wrapped[i:i+2]) for i in range(0,len(wrapped),2)]
+        wrapped=textwrap.wrap(text,width=caption_width,break_long_words=True,break_on_hyphens=False)
+        if native and len(text.split())>settings['group'] and b-a>=1:
+            # Coarse cues don't have true word times. Use short phrase cards without
+            # fabricating word-level highlighting.
+            tokens=text.split();cards=[]
+            n=max(settings['group'],math.ceil(len(tokens)/max(1,int((b-a)/.45))))
+            for i in range(0,len(tokens),n):
+                lines2=textwrap.wrap(' '.join(tokens[i:i+n]),width=caption_width,break_long_words=True,break_on_hyphens=False)
+                cards.extend(r'\N'.join(lines2[k:k+2]) for k in range(0,len(lines2),2))
+        else:cards=[r'\N'.join(wrapped[i:i+2]) for i in range(0,len(wrapped),2)]
         # Coarse subtitle cues have only block timing. Split long blocks
         # proportionally by visible characters (not fabricated word timing).
         total=sum(len(x) for x in cards)
@@ -224,7 +276,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if not any(parts):return
         # Keep active-word cards within two safe lines. Exceptional long
         # tokens still appear as ordinary readable block captions.
-        if any(len(w)>23 for w in parts) or len(textwrap.wrap(' '.join(parts),width=23,break_long_words=False))>2:
+        if any(len(w)>caption_width for w in parts) or len(textwrap.wrap(' '.join(parts),width=caption_width,break_long_words=False))>2:
             blocks(spans[0][0],max(s[1] for s in spans),' '.join(parts))
             return
         for i,(a,b,_) in enumerate(spans):
@@ -233,17 +285,23 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             out=[];width=0
             for k,word in enumerate(parts):
                 if not word:continue
-                if width and width+len(word)+1>23:out.append(r'\N');width=0
+                if width and width+len(word)+1>caption_width:out.append(r'\N');width=0
                 elif width:out.append(' ');width+=1
-                out.append((r'{\c&H0000E8FF&}'+word+r'{\rCaption}') if k==i else word)
+                if k==i:
+                    effect=r'{\c'+accent+(r'\fscx106\fscy106\t(0,110,\fscx100\fscy100)' if native else '')+'}'
+                    out.append(effect+word+r'{\rCaption}')
+                else:out.append(word)
                 width+=len(word)
             emit(aa-start,bb-start,'Caption',''.join(out))
     for group in span_groups:
-        if group and group[0][0]<end and max(s[1] for s in group)>start:colored_group(group)
+        if group and group[0][0]<end and max(s[1] for s in group)>start:
+            if native:
+                for i in range(0,len(group),settings['group']):colored_group(group[i:i+settings['group']])
+            else:colored_group(group)
     for a,b,t in cues:
         if (a,b) in word_cues:continue
         if a<end and b>start:blocks(a,b,t)
-    if hook:line(0,min(length,3),'Hook',hook,27)
+    if hook:line(0,min(length,settings['hook'] if native else 3),'Hook',hook,27)
     if disclosure:line(0,length,'Disclosure',disclosure,45)
     p.write_text(header+'\n'.join(lines)+'\n',encoding='utf-8')
     return bool(lines)
@@ -253,24 +311,33 @@ def render(source,target,start,length,cues,job,check=None):
     crop=job.get('crop','Fit with blur')
     framing_reason=crop
     if crop=='Smart reframe':
-        center,framing_reason=framing.inspect(source,start,length,check)
+        if job.get('_source_portrait'):
+            center,framing_reason=None,'preserve portrait source'
+        else:center,framing_reason=framing.inspect(source,start,length,check)
         if center is not None:
-            vf=f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920:x='max(0,min(iw-ow,iw*{center:.5f}-ow/2))':y='(ih-oh)/2',setsar=1"
+            vf=f"crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='{framing.crop_expression(center)}':y='(ih-oh)/2',scale=1080:1920:flags=bicubic,setsar=1"
         else:crop='Fit' if framing_reason=='preserve portrait source' else 'Fit with blur'
     if crop=='Fill center':
-        vf='scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1'
+        vf="crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)',scale=1080:1920:flags=bicubic,setsar=1"
     elif crop=='Fit':
         vf='scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1'
     elif crop=='Fit with blur':
-        vf='split[bg][fg];[bg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=12:2,scale=1080:1920[back];[fg]scale=1080:1920:force_original_aspect_ratio=decrease[front];[back][front]overlay=(W-w)/2:(H-h)/2,setsar=1'
+        vf='split[bg][fg];[bg]scale=180:320:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=180:320,boxblur=9:1,eq=brightness=-0.11:saturation=0.85,scale=1080:1920:flags=fast_bilinear[back];[fg]scale=1080:1920:force_original_aspect_ratio=decrease:flags=bicubic[front];[back][front]overlay=(W-w)/2:(H-h)*0.40,setsar=1'
     elif crop!='Smart reframe':raise ValueError('Unknown crop style')
     ass=target.with_suffix('.ass')
-    use=ass_file(ass,cues,start,length,job.get('caption_style','Bold'),job.get('hook',''),job.get('disclosure',''))
+    profile=job.get('clip_profile','Universal')
+    settings=publishing.profile_for(profile)
+    use=ass_file(ass,cues,start,length,job.get('caption_style','Native'),job.get('hook',''),job.get('disclosure',''),profile)
+    # Restrained enhancement with no facial smoothing, whitening, AI face alteration.
+    # Leave HDR handling and grading of potentially unusual source color spaces to FFmpeg.
+    if not job.get('_source_hdr'):
+        vf+=f",eq=contrast={settings['contrast']:.3f}:saturation={settings['saturation']:.3f}:brightness=0.006"
+    
     if use:vf+=',ass='+ass.name
-    cmd=['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-y','-ss',str(start),'-i',str(source.resolve()),'-t',str(length),'-filter_complex_threads','2','-filter_complex','[0:V:0]'+vf+'[v]','-map','[v]','-r','30']
-    if job.get('retain_audio') is True:cmd+=['-map','0:a:0?','-c:a','aac','-b:a','128k','-af','loudnorm=I=-16:TP=-1.5:LRA=11']
+    cmd=['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-y','-ss',str(start),'-i',str(source.resolve()),'-t',str(length),'-filter_complex_threads',str(worker_threads(4)),'-filter_complex','[0:V:0]'+vf+'[v]','-map','[v]','-r','30']
+    if job.get('retain_audio') is True:cmd+=['-map','0:a:0?','-c:a','aac','-b:a','128k','-af','acompressor=threshold=0.125:ratio=2:attack=8:release=120:makeup=1.3,alimiter=limit=0.84:level=0:latency=1','-ar','48000']
     else:cmd+=['-an']
-    cmd+=['-c:v','libx264','-preset','veryfast','-crf','21','-maxrate','4000k','-bufsize','8000k','-pix_fmt','yuv420p','-threads','2','-movflags','+faststart',str(target.resolve())]
+    cmd+=['-c:v','libx264','-preset','superfast','-crf','22','-maxrate','4000k','-bufsize','8000k','-pix_fmt','yuv420p','-threads',str(worker_threads()),'-movflags','+faststart',str(target.resolve())]
     # Poll the real FFmpeg child so canceled jobs stop within a second; no pipe deadlock.
     with tempfile.TemporaryFile() as log:
         process=subprocess.Popen(cmd,cwd=target.parent,stdout=subprocess.DEVNULL,stderr=log)
@@ -279,7 +346,7 @@ def render(source,target,start,length,cues,job,check=None):
             while process.poll() is None:
                 if check:check()
                 if time.monotonic()>deadline:raise TimeoutError('Clip encoding timed out.')
-                time.sleep(.5)
+                time.sleep(.15)
         except BaseException:
             process.terminate()
             try:process.wait(timeout=5)

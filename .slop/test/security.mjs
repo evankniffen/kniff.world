@@ -290,7 +290,7 @@ test('Windows update is authenticated and old URL renderers cannot claim upgrade
  const e=env(),[,a]=await signIn(e);
  assert.equal((await call(e,'renderer-update')).status,404);
  const d=await call(e,'renderer-update',{cookie:a});
- assert.equal(d.status,200);assert.match(d.headers.get('content-disposition'),/attachment; filename="SLOP_Update_11.cmd"/);
+ assert.equal(d.status,200);assert.match(d.headers.get('content-disposition'),/attachment; filename="SLOP_Update_12.cmd"/);
  const payload=await d.text();assert.match(payload,/::SLOP_DATA_BEGIN/);assert.ok(payload.length>10000);
  const key=(await (await call(e,'renderer',{method:'POST',cookie:a})).json()).key,headers={authorization:'Bearer '+key};
  await call(e,'agent/heartbeat',{method:'POST',headers,body:{allow_url:true,renderer_version:8}});
@@ -381,4 +381,26 @@ test('Known PyAV audio incompatibility retries wait for the fixed renderer',asyn
  const waiting=await (await call(e,'records/job/'+j.id,{cookie:a})).json();assert.equal(waiting.required_renderer_version,11);assert.match(waiting.stage,/v11/);
  for(const version of [8,9,10])assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:version}})).json()).job,null);
  assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:11}})).json()).job.id,j.id);
+});
+
+test('Platform presets are deterministic, private, V12-gated and re-cut preserves original',async()=>{
+ const e=env(),[,a]=await signIn(e);const {c:b}=await partner(e,a);
+ const headers={authorization:'Bearer '+(await (await call(e,'renderer',{method:'POST',cookie:a})).json()).key};
+ const url='https://youtu.be/aBcDEf123_4';
+ const create=async profile=>call(e,'url-clips',{method:'POST',cookie:a,body:{url,settings:{clip_profile:profile}}});
+ assert.equal((await create('Unknown')).status,400);
+ const r=await create('TikTok');assert.equal(r.status,201,await r.clone().text());
+ const {item:j,created}=await r.json();assert.equal(created,true);assert.equal(j.clip_profile,'TikTok');assert.equal(j.clip_seconds,25);assert.equal(j.caption_style,'Native');assert.equal(j.required_renderer_version,12);
+ assert.equal((await (await create('TikTok')).json()).created,false);
+ const q=await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:11}})).json();assert.equal(q.job,null);
+ const claim=await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:12}})).json();assert.equal(claim.job.id,j.id);
+ const finish={job_id:j.id,claim:claim.claim,status:'Local ready',outputs:[],local_count:1,export_folder:j.id+'/'+'e'.repeat(20),media:[{title:'Actual quote',duration:25,clip_profile:'TikTok',hook:'Actual quote',edit_notes:'Safe-zone caption and grade'}]};
+ assert.equal((await call(e,'agent/finish',{method:'POST',headers,body:finish})).status,200);
+ const recut=async(cookie,profile)=>call(e,'jobs/'+j.id+'/recut',{method:'POST',cookie,body:{clip_profile:profile}});
+ assert.equal((await recut(b,'Instagram Reels')).status,404);
+ const again=await recut(a,'Instagram Reels');assert.equal(again.status,201,await again.clone().text());
+ const {item:fresh,created:newCut}=await again.json();assert.equal(newCut,true);assert.notEqual(fresh.id,j.id);assert.equal(fresh.recut_of,j.id);assert.equal(fresh.youtube_url,j.youtube_url);assert.equal(fresh.rights,j.rights);assert.equal(fresh.clip_seconds,28);assert.equal(fresh.clip_profile,'Instagram Reels');assert.equal(fresh.required_renderer_version,12);
+ assert.equal((await (await recut(a,'Instagram Reels')).json()).created,false);
+ const original=await (await call(e,'records/job/'+j.id,{cookie:a})).json();assert.equal(original.status,'Local ready');assert.equal(original.media[0].hook,'Actual quote');assert.equal(original.media[0].edit_notes,'Safe-zone caption and grade');
+ const snap=await (await create('Snapchat Spotlight')).json();assert.equal(snap.item.clip_seconds,35);assert.notEqual(snap.item.id,j.id);
 });

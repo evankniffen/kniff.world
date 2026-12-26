@@ -3,7 +3,7 @@ import sys, pathlib, tempfile, subprocess, json, unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/'runner'))
-import highlights, framing, clipper, slop
+import highlights, framing, clipper, slop, publishing
 CUES=[
  (0,4,'Hey everyone, welcome back to another video.'),
  (4.5,9,'Please subscribe and thanks for watching.'),
@@ -134,4 +134,59 @@ class TestHighlights(unittest.TestCase):
    self.assertEqual(result[0]['hashtags'],'#Shorts')
    out=d/'out'/ident/result[0]['file']
    self.assertFalse(slop.probe_media(out)[1])
+ def test_platform_presets_preserve_source_metadata(self):
+  expected={'Universal':35,'TikTok':25,'Instagram Reels':28,'YouTube Shorts':35,'Facebook Reels':50,'Snapchat Spotlight':35}
+  self.assertEqual({k:v['seconds'] for k,v in publishing.PROFILES.items()},expected)
+  self.assertEqual(publishing.opener('Why do some teams miss their deadlines?'),'Why do some teams miss their deadlines?')
+  self.assertEqual(publishing.opener('And that is where they went.'),'')
+  text='Record focused practice talks. Listen to each recording and measure your progress.'
+  for profile in expected:
+   copy=publishing.copy_for('Focused practice',text,'','','',profile)
+   self.assertNotIn('#viral',copy['hashtags'])
+   self.assertIn('#record',copy['hashtags'])
+   self.assertLessEqual(len(copy['hashtags'].split()),5)
+   self.assertTrue(text.startswith(copy['description']))
+  with tempfile.TemporaryDirectory() as td:
+   p=pathlib.Path(td)/'native.ass';c=clipper.TimedCues()
+   c.append_spans([(i*.25,(i+1)*.25,' '+word) for i,word in enumerate('Focused practice creates clear progress today.'.split())])
+   for profile in expected:
+    settings=publishing.PROFILES[profile]
+    self.assertTrue(clipper.ass_file(p,c,0,3,'Native','Focused practice creates clear progress.','',profile))
+    script=p.read_text()
+    self.assertIn(settings['accent'],script)
+    self.assertIn(r'\t(0,110,\fscx100\fscy100)',script)
+    self.assertIn(f",{settings['margin']},1",script)
+    self.assertIn('Focused',script)
+ def test_dynamic_framing_conservative_and_actual_render(self):
+  times=[i*1.0 for i in range(8)]
+  boxes=[[(.2+i*.055,.30+i*.055,.03)] for i in range(8)]
+  planned,reason=framing.plan(1920,1080,boxes,times)
+  self.assertIsInstance(planned,framing.Track)
+  self.assertIn('smooth',reason)
+  self.assertIsNone(framing.plan(1920,1080,[[(.1,.2,.04),(.7,.8,.04)]]*8,times)[0])
+  self.assertIsNone(framing.plan(1920,1080,boxes[:3]+[[]]*5,times)[0])
+  with tempfile.TemporaryDirectory() as d:
+   d=pathlib.Path(d);src=d/'source.mp4';tgt=d/'pan.mp4'
+   subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','testsrc2=s=640x360:r=24:d=3','-c:v','libx264','-threads','2',str(src)],check=True)
+   c=clipper.TimedCues();c.append_spans([(.1,.4,' Moving'),(.4,1.2,' source.')])
+   with patch.object(framing,'inspect',return_value=(planned,reason)):
+    result=clipper.render(src,tgt,0,3,c,{'crop':'Smart reframe','caption_style':'Native','clip_profile':'Snapchat Spotlight','retain_audio':False})
+   self.assertEqual(result,(True,reason))
+   self.assertEqual(slop.verify_video(tgt),3)
+ def test_verified_transcript_cache_and_mutation_isolation(self):
+  with tempfile.TemporaryDirectory() as d:
+   d=pathlib.Path(d);model=d/'model';model.mkdir();(model/'model.bin').write_bytes(b'fixture')
+   c=clipper.TimedCues();c.append_spans([(.1,.4,' Original'),(.4,1.2,' source.')])
+   clipper._transcript_cache.clear()
+   with patch.object(clipper,'transcribe',return_value=c) as asr:
+    first=clipper.transcribe_cached(d/'source',model,source_hash='a'*64)
+    second=clipper.transcribe_cached(d/'renamed-source',model,source_hash='a'*64)
+    self.assertEqual(asr.call_count,1)
+    second.groups.clear()
+    third=clipper.transcribe_cached(d/'source',model,source_hash='a'*64)
+    self.assertEqual(len(third.groups),1)
+    clipper.transcribe_cached(d/'source',model,source_hash='b'*64)
+    clipper.transcribe_cached(d/'source',model)
+    self.assertEqual(asr.call_count,3)
+   clipper._transcript_cache.clear()
 if __name__=='__main__':unittest.main()

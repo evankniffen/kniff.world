@@ -33,7 +33,9 @@ def validate(j):
         if not isinstance(slides,list) or not 2<=len(slides)<=10: raise ValueError("Provide 2–10 distinct slides.")
         for s in slides:
             if not isinstance(s,dict) or not s.get('heading'): raise ValueError("Each slide needs a heading.")
-    if j['format']=='clip' and not isinstance(j.get("source"),str): raise ValueError("clip source must be a local media path")
+    if j['format']=='clip':
+        if not isinstance(j.get("source"),str):raise ValueError("clip source must be a local media path")
+        publishing.profile_for(j.get("clip_profile","Universal"))
 def db_connect(out):
     out.mkdir(parents=True,exist_ok=True)
     c=sqlite3.connect(out/'queue.sqlite3')
@@ -47,7 +49,7 @@ def asset(base,p):
     if not a.is_file(): raise ValueError(f"Missing asset: {a}")
     return a
 def digest(j,base,verified_source=None):
-    version='slop-v11' if j['format']=='clip' else 'slop-v6'
+    version='slop-v12' if j['format']=='clip' else 'slop-v6'
     h=hashlib.sha256(((version+('-local:' if verified_source else ':'))+json.dumps(j,sort_keys=True,ensure_ascii=False)).encode())
     paths=[]
     if j['format']=='clip':
@@ -157,12 +159,21 @@ def local_transcribe(source,model_path,output):
     cues=clipper.transcribe(source,model_path)
     output.parent.mkdir(parents=True,exist_ok=True);write_srt(output,cues)
     print(f"Wrote {output}")
-def probe_media(path):
+def probe_details(path):
     meta=json.loads(run(['ffprobe','-v','error','-show_streams','-show_format','-of','json',path]).stdout)
-    if not any(s.get('codec_type')=='video' and not s.get('disposition',{}).get('attached_pic') for s in meta['streams']):raise ValueError("Source has no moving-image video stream.")
+    v=next((s for s in meta['streams'] if s.get('codec_type')=='video' and not s.get('disposition',{}).get('attached_pic')),None)
+    if v is None:raise ValueError("Source has no moving-image video stream.")
     duration=float(meta['format']['duration'])
     if not math.isfinite(duration) or duration<=0:raise ValueError("Invalid duration.")
-    return duration,any(s.get('codec_type')=='audio' for s in meta['streams'])
+    width,height=int(v['width']),int(v['height'])
+    rotation=next((x['rotation'] for x in v.get('side_data_list',[]) if 'rotation' in x),v.get('tags',{}).get('rotate',0))
+    try:
+        if round(float(rotation))%180==90:width,height=height,width
+    except (ValueError,TypeError):pass
+    hdr=v.get('color_transfer') in ('smpte2084','arib-std-b67')
+    return duration,any(s.get('codec_type')=='audio' for s in meta['streams']),width<height,hdr,(width,height)
+def probe_media(path):
+    return probe_details(path)[:2]
 def probe(path):return probe_media(path)[0]
 def timestamps(s):
     match=re.fullmatch(r'(?:(\d+):)?([0-5]?\d):([0-5]?\d)[,.](\d{1,3})',s.strip())
@@ -200,10 +211,8 @@ def select_windows(duration, count, length, cues):
         if len(selected)==count:break
     return sorted([(s,min(length,duration-s)) for s in selected])
 def verify_video(p,expected=None):
-    d=probe(p)
-    raw=json.loads(run(['ffprobe','-v','error','-select_streams','V:0','-show_entries','stream=width,height','-of','json',p]).stdout)
-    v=raw['streams'][0]
-    if (v['width'],v['height'])!=(W,H):raise ValueError("Not 1080x1920.")
+    d,_,_,_,dimensions=probe_details(p)
+    if dimensions!=(W,H):raise ValueError("Not 1080x1920.")
     if expected is not None and abs(d-expected)>max(.45,expected*.01):
         raise ValueError('Clip duration does not match the selected interval; output retained for inspection.')
     return round(d,3)
@@ -255,13 +264,14 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
             if j['format']=='promo':
                 update('Encoding promo',70);p=make_promo(folder,assets,j);clips.append({'file':p.name,'duration':verify_video(p)});assets.append(p)
         else:
-            src=asset(base,j['source']);duration,has_audio=probe_media(src)
-            count=int(j.get('max_clips',3));length=float(j.get('clip_seconds',30))
+            src=asset(base,j['source']);duration,has_audio,portrait,hdr,_=probe_details(src)
+            profile=j.get('clip_profile','Universal');settings=publishing.profile_for(profile)
+            count=int(j.get('max_clips',3));length=float(j.get('clip_seconds',settings['seconds']))
             if not 1<=count<=20 or not 3<=length<=180:raise ValueError("max_clips 1–20, clip_seconds 3–180")
             cues=transcript(asset(base,j['captions_srt'])) if j.get('captions_srt') else []
             if j.get('caption_mode')=='Auto speech' and not cues:
                 if has_audio:
-                    update('Loading speech model',5);cues=clipper.transcribe(src,Path(j.get('model_path') or ROOT/'models'/'speech'),update)
+                    update('Loading speech model',5);cues=clipper.transcribe_cached(src,Path(j.get('model_path') or ROOT/'models'/'speech'),update,verified_source)
                 else:update('Silent source — no speech to transcribe',29)
             if j.get('caption_mode')=='Provided SRT' and not cues:
                 raise ValueError("Provided SRT needs valid timed subtitle cues. No valid cues were found.")
@@ -271,7 +281,7 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
             if not (0<=left<right<=duration) or right-left<min(3,duration):raise ValueError('Invalid trim window.')
             update('Selecting clips',30)
             shifted=clipper.slice_cues(cues,left,right-left,relative=True,strict=True)
-            windows=highlights.select(right-left,length,count,shifted,j.get('selection','Highlights'))
+            windows=highlights.select(right-left,length,count,shifted,j.get('selection','Highlights'),profile)
             if not windows:raise ValueError('No usable clip interval was found. Try a shorter clip duration.')
             for i,choice in enumerate(windows):
                 relative,length=choice.start,choice.length
@@ -281,25 +291,31 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
                 sidecar=p.with_suffix('.srt')
                 clip_cues=clipper.slice_cues(cues,start,length)
                 if clip_cues and write_srt(sidecar,clip_cues,start,length):assets.append(sidecar)
-                burned,framing_reason=clipper.render(src,p,start,length,clip_cues,j,lambda:update(stage,progress))
                 # Titles, descriptions and hashtags come from speech actually
                 # within this interval, not adjacent text beyond trim edges.
                 copy_cues=clipper.slice_cues(cues,start,length,strict=True)
                 excerpt=highlights.tidy(' '.join(t for _,_,t in copy_cues))
                 units=highlights.sentences(copy_cues)
-                title=highlights.title_for(units[0].text) if units else f'{j["title"]} - {i+1}'
-                title=title[:160]
+                title=publishing.title_for(units[0].text if units else '',f'{j["title"]} - {i+1}')
+                hook=j.get('hook','') or (publishing.opener(units[0].text) if units and choice.score is not None and choice.score>=55 else '')
+                render_job={**j,'clip_profile':profile,'hook':hook,'_source_portrait':portrait,'_source_hdr':hdr}
+                burned,framing_reason=clipper.render(src,p,start,length,clip_cues,render_job,lambda:update(stage,progress))
+                notes='{} captions; {}; {}'.format(j.get('caption_style','Native'),framing_reason,'no HDR grade' if hdr else 'restrained profile grade')
+                if profile=='Snapchat Spotlight' and length<30:notes+='; under 30 s — below Spotlight monetization duration'
+                if profile=='TikTok' and length<60:notes+='; under 1 minute — discovery edit, below Creator Rewards duration'
+                # Explicit hook remains an author-provided overlay; automatic hook is exact source speech.
+                editorial={'clip_profile':profile,'hook':hook,'edit_notes':notes}
 
                 caption=excerpt[:300].rsplit(' ',1)[0] if len(excerpt)>300 else excerpt
                 caption=caption or j.get('caption','')
-                copy=publishing.copy_for(title,excerpt,j.get('caption',''),j.get('disclosure',''),j.get('affiliate_url',''))
+                copy=publishing.copy_for(title,excerpt,j.get('caption',''),j.get('disclosure',''),j.get('affiliate_url',''),profile)
                 actual=verify_video(p,length)
-                clips.append({'file':p.name,'start':round(start,3),'duration':actual,'title':title,'captions':bool(clip_cues and sidecar.exists()),'overlays':burned,'score':choice.score,'reason':choice.reason,'framing':framing_reason,'caption':caption,**copy})
+                clips.append({'file':p.name,'start':round(start,3),'duration':actual,'title':title,'captions':bool(clip_cues and sidecar.exists()),'overlays':burned,'score':choice.score,'reason':choice.reason,'framing':framing_reason,'caption':caption,**copy,**editorial})
                 assets.append(p)
                 copy_path=p.with_suffix('.txt');copy_path.write_text(title+'\n\n'+copy['post_caption']+'\n',encoding='utf-8');assets.append(copy_path)
-                clip_rows.append({'file':p.name,'title':title,'caption':caption,'disclosure':j.get('disclosure',''),'start_seconds':round(start,3),'duration_seconds':actual,'captions':bool(clip_cues and sidecar.exists()),'editorial_score':choice.score,'selection_reason':choice.reason,'framing':framing_reason,**copy})
+                clip_rows.append({'file':p.name,'title':title,'caption':caption,'disclosure':j.get('disclosure',''),'start_seconds':round(start,3),'duration_seconds':actual,'captions':bool(clip_cues and sidecar.exists()),'editorial_score':choice.score,'selection_reason':choice.reason,'framing':framing_reason,**copy,**editorial})
             with (folder/'publishing.csv').open('w',newline='',encoding='utf-8-sig') as f:
-                w=csv.DictWriter(f,fieldnames=['file','title','caption','disclosure','start_seconds','duration_seconds','captions','editorial_score','selection_reason','framing','description','hashtags','post_caption']);w.writeheader();w.writerows({k:(chr(39)+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()} for row in clip_rows)
+                w=csv.DictWriter(f,fieldnames=['file','title','caption','disclosure','start_seconds','duration_seconds','captions','editorial_score','selection_reason','framing','description','hashtags','post_caption','clip_profile','hook','edit_notes']);w.writeheader();w.writerows({k:(chr(39)+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()} for row in clip_rows)
         update('Verifying export files',80)
         dump(folder/'render_manifest.json',{'id':jid,'job':j,'files':[{'name':p.name,'bytes':p.stat().st_size,'sha256':file_sha256(p)} for p in assets],'video_outputs':clips,'created':now(),'publishing_status':'not_published'})
         caption=str(j.get('caption',j['title']));disclosure=str(j.get('disclosure',''));url=str(j.get('affiliate_url',''))

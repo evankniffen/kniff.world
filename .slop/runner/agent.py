@@ -2,7 +2,7 @@
 """Local free renderer. No remote code execution; only structured production jobs."""
 import argparse, getpass, json, os, pathlib, re, tempfile, time, urllib.request, urllib.error, urllib.parse, hashlib, uuid, secrets, threading, contextlib
 from slop import do_render, load
-RENDERER_VERSION=11
+RENDERER_VERSION=12
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 class APIError(RuntimeError):
@@ -267,8 +267,20 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
                         if not ext:raise ValueError('Clip source must be video.')
                         source=base/('source'+ext)
                         source.write_bytes(api.request('assets/'+a['id']+'/file',binary=True))
+                    if not verified_source:
+                        # Imported and cloud sources are private job-local files.
+                        # Hash the exact bytes rather than trusting URL identity;
+                        # repeat edits can reuse the in-memory transcript only
+                        # when source bytes and model actually match.
+                        before=source.stat();source_stamp=(before.st_size,before.st_mtime_ns)
+                        hash=hashlib.sha256()
+                        with source.open('rb') as f:
+                            while chunk:=f.read(4*1024*1024):hash.update(chunk);check()
+                        after=source.stat()
+                        if source_stamp!=(after.st_size,after.st_mtime_ns):raise ValueError('Source changed while preparing clip.')
+                        verified_source=hash.hexdigest()
                     job.update(source=str(source.resolve()) if j.get('local_source_id') else source.name,clip_seconds=j['clip_seconds'],max_clips=j['max_clips'],retain_audio=j['retain_audio']=='Retain authorized audio')
-                    for name in ('caption_mode','crop','caption_style','selection','hook','trim_start','trim_end'):
+                    for name in ('caption_mode','crop','caption_style','selection','hook','trim_start','trim_end','clip_profile'):
                         if j.get(name):job[name]=j[name]
                     if model_path:job['model_path']=str(model_path.resolve())
                     if j.get('subtitle_text') and j.get('caption_mode')!='Off':
@@ -331,7 +343,7 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
                 info=metadata.get(path.name,{})
                 media.append({'asset_id':aid or '', 'title':info.get('title',path.stem)[:160],
                     'caption':info.get('caption',j.get('brief',''))[:4000],'disclosure':j.get('disclosure',''),'duration':info.get('duration',0),
-                    'score':info.get('score'),'reason':info.get('reason','')[:240],'framing':info.get('framing','')[:120], 'description':info.get('description','')[:1000], 'hashtags':info.get('hashtags','')[:300], 'post_caption':info.get('post_caption','')[:4000], 'file':path.name[:100], 'rendition':rendition if aid else ''})
+                    'score':info.get('score'),'reason':info.get('reason','')[:240],'framing':info.get('framing','')[:120], 'description':info.get('description','')[:1000], 'hashtags':info.get('hashtags','')[:300], 'post_caption':info.get('post_caption','')[:4000], 'file':path.name[:100], 'rendition':rendition if aid else '', 'clip_profile':info.get('clip_profile',j.get('clip_profile','Universal'))[:40], 'hook':str(info.get('hook',''))[:130], 'edit_notes':str(info.get('edit_notes',''))[:400]})
             state='Ready' if count and count==len(uploaded) else 'Local ready' if count and exports else 'Failed'
             check('Finalizing',99);finishing=True
             api.request('finish','POST',{'job_id':jid,'claim':claim,'status':state,'outputs':uploaded,'local_count':count if exports else 0,'export_folder':relative,'media':media,'failure':warning,'source_title':job['title'] if j.get('youtube_url') else '', 'export_fingerprint':fingerprint if exports else ''},retry=True)

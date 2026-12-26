@@ -2,7 +2,7 @@
 import base64, contextlib, hashlib, os, pathlib, shutil, subprocess, sys, tempfile, time
 
 FILES = ("agent.py", "url_import.py", "review_copy.py", "start_renderer.cmd", "launch_renderer.py", "slop.py", "clipper.py", "highlights.py", "framing.py", "publishing.py")
-RELEASE = 11
+RELEASE = 12
 
 class RendererBusy(RuntimeError):pass
 

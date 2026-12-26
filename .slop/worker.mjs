@@ -4,6 +4,8 @@ import {windowsUpdater} from './renderer-updater.mjs';
 import {youtubeLink} from './url-source.mjs';
 import {commissionCents,scenario,totals,promoCopy,parseCSV} from './commerce.mjs';
 const P='/slop', DAY=86400000, CHUNK=512*1024, FILE_LIMIT=16*1024*1024, USER_LIMIT=40*1024*1024, TOTAL_LIMIT=160*1024*1024, LEASE=240000, ONLINE=100000;
+const CLIP_PROFILES=Object.freeze({'Universal':35,'TikTok':25,'Instagram Reels':28,'YouTube Shorts':35,'Facebook Reels':50,'Snapchat Spotlight':35});
+const CLIP_PROFILE_NAMES=Object.keys(CLIP_PROFILES),MODERN_CLIP_VERSION=12;
 const enc=new TextEncoder(), dec=new TextDecoder();
 const uuid=()=>crypto.randomUUID(), clock=()=>Date.now();
 const bytes=(n=32)=>crypto.getRandomValues(new Uint8Array(n));
@@ -38,7 +40,7 @@ const kinds={
  campaign:{label:'name',fields:{name:[160,1],partner:[120],model:['enum','CPM','Per post','Affiliate','Retainer','Other'],rate_cents:['number',0,100000000],budget_cents:['number',0,100000000],status:['enum','Research','Active','Paused','Complete'],brief_url:['url'],rights:[2000],requirements:[4000]}},
  partner:{label:'name',fields:{name:[160,1],contact:[200],url:['url'],status:['enum','Prospect','Active','Paused','Closed'],terms:[3000]}},
  post:{label:'title',fields:{title:[160,1],channel_id:['ref','channel'],campaign_id:['ref','campaign'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],job_id:['ref','job'],asset_id:['asset'],status:['enum','Draft','Scheduled','Published','Submitted','Approved','Rejected'],scheduled_at:[50],published_url:['url'],caption:[4000],disclosure:[300],views:['number',0,1000000000],clicks:['number',0,1000000000],orders:['number',0,1000000000],metric_source:[200],metrics_as_of:[20],notes:[1500]}},
- job:{label:'title',fields:{title:[160,1],format:['enum','carousel','promo','clip'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],product_asset_id:['asset'],creative_angle:[100],affiliate_url:['url'],product_tag:[160],source_id:['asset'],local_source_id:['local'],rights:[2000,1],brief:[6000,1],slides:[6000],clip_seconds:['number',3,180],trim_start:['number',0,86400],trim_end:['number',0,86400],max_clips:['number',1,20],caption_mode:['enum','Off','Auto speech','Provided SRT'],subtitle_text:[10000],crop:['enum','Fit with blur','Fill center','Fit','Smart reframe'],caption_style:['enum','Bold','Clean','Yellow'],selection:['enum','Highlights','Sequential'],hook:[130],export_mode:['enum','Cloud and local','Local only'],retain_audio:['enum','Mute','Retain authorized audio'],status:['enum','Queued','Rendering','Ready','Local ready','Failed'],monetization:['enum','none','paid_campaign','affiliate'],offer_id:[300],disclosure:[300]}},
+ job:{label:'title',fields:{title:[160,1],format:['enum','carousel','promo','clip'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],product_asset_id:['asset'],creative_angle:[100],affiliate_url:['url'],product_tag:[160],source_id:['asset'],local_source_id:['local'],rights:[2000,1],brief:[6000,1],slides:[6000],clip_profile:['enum',...CLIP_PROFILE_NAMES],clip_seconds:['number',3,180],trim_start:['number',0,86400],trim_end:['number',0,86400],max_clips:['number',1,20],caption_mode:['enum','Off','Auto speech','Provided SRT'],subtitle_text:[10000],crop:['enum','Fit with blur','Fill center','Fit','Smart reframe'],caption_style:['enum','Bold','Clean','Yellow','Native'],selection:['enum','Highlights','Sequential'],hook:[130],export_mode:['enum','Cloud and local','Local only'],retain_audio:['enum','Mute','Retain authorized audio'],status:['enum','Queued','Rendering','Ready','Local ready','Failed'],monetization:['enum','none','paid_campaign','affiliate'],offer_id:[300],disclosure:[300]}},
  ledger:{label:'name',fields:{name:[160,1],campaign_id:['ref','campaign'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],post_id:['ref','post'],direction:['enum','Income','Expense','Refund'],network:[120],transaction_id:[200],amount_cents:['number',0,100000000],status:['enum','Pending','Settled','Reversed'],date:[50,1],reference:[500],notes:[1500]}}
 };
 async function normalize(e,user,kind,input,refCache=null,allowURL=false){
@@ -104,6 +106,13 @@ async function normalize(e,user,kind,input,refCache=null,allowURL=false){
  if(kind==='post'&&['Published','Submitted','Approved'].includes(data.status)&&!data.published_url)fail('A public post URL is required for this status.');
  if(kind==='job'&&data.monetization!=='none'&&(!data.offer_id||!data.disclosure))fail('Commercial jobs need an offer and a disclosure.');
  if(kind==='job'&&data.format==='clip'){
+  if(Object.hasOwn(input,'clip_profile')||data.caption_style==='Native'){
+   data.required_renderer_version=MODERN_CLIP_VERSION;
+   if(input.clip_seconds==null)data.clip_seconds=CLIP_PROFILES[data.clip_profile];
+   if(input.max_clips==null)data.max_clips=5;
+   if(input.caption_style==null)data.caption_style='Native';
+   if(input.crop==null)data.crop='Smart reframe';
+  }
   if(allowURL){
    requireOwner(user);let source;try{source=youtubeLink(input.youtube_url)}catch(e){fail(e.message)}
    data.youtube_url=source.url;
@@ -164,17 +173,17 @@ async function auth(req,e){
 function requireOwner(user){if(user.role!=='owner')fail('Not found.',404)}
 function publicAsset(a){return {id:a.id,name:a.name,mime:a.mime,size:a.size,rights:a.rights,state:a.state,created:a.created}}
 function record(r){const {agent_claim,agent_receipt,agent_finish_hash,...p}=JSON.parse(r.payload);return {id:r.id,kind:r.kind,...p,created:r.created,updated:r.updated}}
-function jobSummary(r){const j=record(r);return {id:j.id,kind:j.kind,title:j.title,format:j.format,youtube_url:j.youtube_url||'',status:j.status,created:j.created,updated:j.updated,stage:j.stage||'',progress:j.progress||0,attempts:j.attempts||0,local_count:j.local_count||0,output_count:j.output_count??(j.outputs||[]).length,media_count:j.media_count??(j.media||[]).length,export_folder:j.export_folder||'',failure:(j.failure||'').slice(0,300),offer_id:j.offer_id||'',product_id:j.product_id||'',affiliate_id:j.affiliate_id||'',ugc_id:j.ugc_id||''}}
-const defaults={enabled:false,rights:'',brief:'',clip_seconds:35,max_clips:5,caption_mode:'Auto speech',crop:'Fit with blur',caption_style:'Bold',selection:'Highlights',retain_audio:'Mute',export_mode:'Local only'};
+function jobSummary(r){const j=record(r);return {id:j.id,kind:j.kind,title:j.title,format:j.format,clip_profile:j.clip_profile||'Universal',required_renderer_version:j.required_renderer_version||0,youtube_url:j.youtube_url||'',status:j.status,created:j.created,updated:j.updated,stage:j.stage||'',progress:j.progress||0,attempts:j.attempts||0,local_count:j.local_count||0,output_count:j.output_count??(j.outputs||[]).length,media_count:j.media_count??(j.media||[]).length,export_folder:j.export_folder||'',failure:(j.failure||'').slice(0,300),offer_id:j.offer_id||'',product_id:j.product_id||'',affiliate_id:j.affiliate_id||'',ugc_id:j.ugc_id||''}}
+const defaults={enabled:false,rights:'',brief:'',clip_profile:'Universal',clip_seconds:35,max_clips:5,caption_mode:'Auto speech',crop:'Smart reframe',caption_style:'Native',selection:'Highlights',retain_audio:'Mute',export_mode:'Local only'};
 async function automation(e,u){const r=await get(e,'SELECT payload FROM automation_settings WHERE owner=?',u.id);const saved=r?JSON.parse(r.payload):{};const {url_capable,renderer_version,...preset}=saved;return {...defaults,...preset}}
 async function saveAutomation(req,e,u){
  const x=await smallJSON(req,10000);if(typeof x.enabled!=='boolean')fail('Invalid automation setting.');
  const settings={enabled:x.enabled};
  for(const k of ['rights','brief'])settings[k]=str(x[k]||'',1800,x.enabled);
  if(x.enabled&&x.authorized!==true)fail('Confirm commercial-use rights for the entire inbox.');
- for(const k of ['clip_seconds','max_clips']){const rule=kinds.job.fields[k];settings[k]=integer(x[k]??defaults[k],rule[1],rule[2])}
- for(const k of ['caption_mode','crop','caption_style','selection','retain_audio','export_mode']){
-  const v=x[k]??defaults[k];if(!kinds.job.fields[k].slice(1).includes(v))fail('Invalid automation preset.');settings[k]=v;
+ for(const k of ['clip_seconds','max_clips']){const rule=kinds.job.fields[k];settings[k]=integer(x[k]??(k==='clip_seconds'&&Object.hasOwn(CLIP_PROFILES,x.clip_profile)?CLIP_PROFILES[x.clip_profile]:defaults[k]),rule[1],rule[2])}
+ for(const k of ['clip_profile','caption_mode','crop','caption_style','selection','retain_audio','export_mode']){
+  const v=x[k]??(k==='caption_style'&&Object.hasOwn(x,'clip_profile')?'Native':k==='crop'&&Object.hasOwn(x,'clip_profile')?'Smart reframe':defaults[k]);if(!kinds.job.fields[k].slice(1).includes(v))fail('Invalid automation preset.');settings[k]=v;
  }
  if(settings.caption_mode==='Provided SRT')fail('Use Auto speech (matching SRT takes precedence) or Off.');
  if(settings.retain_audio==='Retain authorized audio'&&x.enabled&&x.audio_authorized!==true)fail('Confirm audio rights.');
@@ -193,7 +202,7 @@ async function recoverExpired(e,u){
 }
 async function production(e,u,recover=true){
  if(recover)await recoverExpired(e,u);
- const [jobs,local,device,preset]=await Promise.all([all(e,`SELECT id,kind,created,updated,json_object('title',json_extract(payload,'$.title'),'format',json_extract(payload,'$.format'),'youtube_url',json_extract(payload,'$.youtube_url'),'status',json_extract(payload,'$.status'),'stage',json_extract(payload,'$.stage'),'progress',json_extract(payload,'$.progress'),'attempts',json_extract(payload,'$.attempts'),'local_count',json_extract(payload,'$.local_count'),'output_count',COALESCE(json_array_length(payload,'$.outputs'),0),'media_count',COALESCE(json_array_length(payload,'$.media'),0),'export_folder',json_extract(payload,'$.export_folder'),'offer_id',json_extract(payload,'$.offer_id'),'product_id',json_extract(payload,'$.product_id'),'affiliate_id',json_extract(payload,'$.affiliate_id'),'ugc_id',json_extract(payload,'$.ugc_id'),'failure',substr(json_extract(payload,'$.failure'),1,300)) AS payload FROM records WHERE owner=? AND kind='job' ORDER BY created DESC LIMIT 1000`,u.id),all(e,'SELECT id,name,size,has_srt FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE),deviceState(e,u),automation(e,u)]);
+ const [jobs,local,device,preset]=await Promise.all([all(e,`SELECT id,kind,created,updated,json_object('title',json_extract(payload,'$.title'),'format',json_extract(payload,'$.format'),'clip_profile',json_extract(payload,'$.clip_profile'),'required_renderer_version',json_extract(payload,'$.required_renderer_version'),'youtube_url',json_extract(payload,'$.youtube_url'),'status',json_extract(payload,'$.status'),'stage',json_extract(payload,'$.stage'),'progress',json_extract(payload,'$.progress'),'attempts',json_extract(payload,'$.attempts'),'local_count',json_extract(payload,'$.local_count'),'output_count',COALESCE(json_array_length(payload,'$.outputs'),0),'media_count',COALESCE(json_array_length(payload,'$.media'),0),'export_folder',json_extract(payload,'$.export_folder'),'offer_id',json_extract(payload,'$.offer_id'),'product_id',json_extract(payload,'$.product_id'),'affiliate_id',json_extract(payload,'$.affiliate_id'),'ugc_id',json_extract(payload,'$.ugc_id'),'failure',substr(json_extract(payload,'$.failure'),1,300)) AS payload FROM records WHERE owner=? AND kind='job' ORDER BY created DESC LIMIT 1000`,u.id),all(e,'SELECT id,name,size,has_srt FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE),deviceState(e,u),automation(e,u)]);
  const result={job:jobs.map(jobSummary),local,device:{...device,seen:0},preset};return {...result,revision:await digest(JSON.stringify(result))};
 }
 async function workspace(e,u){
@@ -207,6 +216,17 @@ async function jobAction(req,e,u,id,action){
  if(!/^[a-f0-9-]{36,64}$/.test(id))fail('Not found.',404);
  const row=await get(e,"SELECT * FROM records WHERE id=? AND owner=? AND kind='job'",id,u.id);
  if(!row)fail('Not found.',404);const j=record(row);
+ if(action==='recut'){
+  if(j.format!=='clip'||!['Ready','Local ready','Failed','Canceled'].includes(j.status))fail('Choose a completed, failed or canceled clip job.',409);
+  const x=await smallJSON(req,5000);
+  if(!Object.hasOwn(CLIP_PROFILES,x.clip_profile))fail('Choose a platform profile.');
+  const settings={clip_profile:x.clip_profile,clip_seconds:x.clip_seconds??CLIP_PROFILES[x.clip_profile],max_clips:x.max_clips??j.max_clips??5,crop:x.crop??'Smart reframe',caption_style:x.caption_style??'Native',export_mode:x.export_mode??'Cloud and local'};
+  const data=await normalize(e,u,'job',{...j,...settings,status:'Queued'},null,!!j.youtube_url);
+  data.stage='Waiting for renderer V12+ (platform profile)';
+  data.recut_of=id;
+  const recutId=await digest(u.id+':recut:'+id+':'+JSON.stringify(data));
+  return json(await insertDeterministic(e,u,'job',recutId,data),201);
+ }
  if(action==='cancel'){
   const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status',CASE WHEN json_extract(payload,'$.review_retry')=1 THEN 'Local ready' ELSE 'Canceled' END,'$.stage','Canceled','$.progress',0),'$.agent_claim','$.review_retry'),updated=? WHERE id=? AND owner=? AND json_extract(payload,'$.status') IN ('Queued','Rendering')",clock(),id,u.id);
   if(!changes(r))fail('Job is no longer cancelable.',409);await write(e,'DELETE FROM agent_claims WHERE job=? AND owner=?',id,u.id);return json({ok:true})
@@ -224,11 +244,11 @@ async function jobAction(req,e,u,id,action){
    if(!changes(r[0]))fail('Job changed; refresh and try again.',409);return json({ok:true,review_only:true});
   }
   if(!j.youtube_url)fail('Select a local export or failed URL import.',409);
-  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN 'Waiting for renderer v11+ (audio compatibility)' ELSE 'Waiting for renderer' END,'$.required_renderer_version',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN 11 ELSE COALESCE(json_extract(payload,'$.required_renderer_version'),0) END,'$.progress',0,'$.attempts',0,'$.failure','','$.export_mode','Cloud and local'),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
+  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN 'Waiting for renderer v11+ (audio compatibility)' ELSE 'Waiting for renderer' END,'$.required_renderer_version',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN MAX(11,COALESCE(json_extract(payload,'$.required_renderer_version'),0)) ELSE COALESCE(json_extract(payload,'$.required_renderer_version'),0) END,'$.progress',0,'$.attempts',0,'$.failure','','$.export_mode','Cloud and local'),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
   if(!changes(r))fail('Job cannot be retried in its current state.',409);return json({ok:true});
  }
  if(action==='retry'){
-  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN 'Waiting for renderer v11+ (audio compatibility)' ELSE 'Waiting' END,'$.required_renderer_version',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN 11 ELSE COALESCE(json_extract(payload,'$.required_renderer_version'),0) END,'$.progress',0,'$.attempts',0,'$.failure',''),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
+  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN 'Waiting for renderer v11+ (audio compatibility)' ELSE 'Waiting' END,'$.required_renderer_version',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN MAX(11,COALESCE(json_extract(payload,'$.required_renderer_version'),0)) ELSE COALESCE(json_extract(payload,'$.required_renderer_version'),0) END,'$.progress',0,'$.attempts',0,'$.failure',''),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
   if(!changes(r))fail('Job cannot be retried in its current state.',409);return json({ok:true})
  }
  fail('Not found.',404)
@@ -388,11 +408,12 @@ async function queueURL(req,e,u){
    title:'YouTube · '+source.id,format:'clip',youtube_url:source.url,status:'Queued',
    rights:'Owner standing authorization: original or authorized commercially reusable video and speech; no externally sourced protected music.',
    brief:typeof settings.brief==='string'&&settings.brief.trim()?str(settings.brief,1000):'Authorized video excerpt',
-   clip_seconds:settings.clip_seconds??35,max_clips:settings.max_clips??5,caption_mode:'Auto speech',
-   crop:settings.crop??'Smart reframe',caption_style:settings.caption_style??'Bold',selection:'Highlights',
+   ...(Object.hasOwn(settings,'clip_profile')?{clip_profile:settings.clip_profile}:{}),
+   clip_seconds:settings.clip_seconds??(Object.hasOwn(CLIP_PROFILES,settings.clip_profile)?CLIP_PROFILES[settings.clip_profile]:35),max_clips:settings.max_clips??5,caption_mode:'Auto speech',
+   crop:settings.crop??'Smart reframe',caption_style:settings.caption_style??(Object.hasOwn(settings,'clip_profile')?'Native':'Bold'),selection:'Highlights',
    retain_audio:settings.retain_audio??'Retain authorized audio',export_mode:settings.export_mode??'Cloud and local',monetization:'none'
  },null,true);
- data.stage='Waiting for URL-enabled renderer';
+ data.stage=data.required_renderer_version?'Waiting for renderer V12+ (platform profile)':'Waiting for URL-enabled renderer';
  const jobId=await digest(u.id+':youtube:'+JSON.stringify(data));
  return json(await insertDeterministic(e,u,'job',jobId,data),201);
 }
@@ -729,7 +750,7 @@ async function rendererAgent(req,e,path){
   if(export_fingerprint&&!/^[a-f0-9]{64}$/.test(export_fingerprint))fail('Invalid export fingerprint.');
   if(export_fingerprint&&!export_folder)fail('Export fingerprint requires a local export.');
   const media=Array.isArray(x.media)?x.media:[];if(media.length>25)fail('Too many media metadata entries.');
-  let metadata=media.map(m=>({asset_id:str(m.asset_id||'',64),title:str(m.title,160,true),caption:str(m.caption||'',4000),disclosure:str(m.disclosure||'',300),duration:Math.round(integer(Math.round(Number(m.duration||0)*1000),0,180000)/1000),score:m.score==null?null:integer(m.score,0,100),reason:str(m.reason||'',240),framing:str(m.framing||'',120),description:str(m.description||'',1000),hashtags:str(m.hashtags||'',300),post_caption:str(m.post_caption||'',4000),file:str(m.file||'',100),rendition:str(m.rendition||'',100)}));
+  let metadata=media.map(m=>({asset_id:str(m.asset_id||'',64),title:str(m.title,160,true),caption:str(m.caption||'',4000),disclosure:str(m.disclosure||'',300),duration:Math.round(integer(Math.round(Number(m.duration||0)*1000),0,180000)/1000),score:m.score==null?null:integer(m.score,0,100),reason:str(m.reason||'',240),framing:str(m.framing||'',120),description:str(m.description||'',1000),hashtags:str(m.hashtags||'',300),post_caption:str(m.post_caption||'',4000),file:str(m.file||'',100),rendition:str(m.rendition||'',100),clip_profile:CLIP_PROFILE_NAMES.includes(m.clip_profile)?m.clip_profile:(current.clip_profile||'Universal'),hook:str(m.hook||'',130),edit_notes:str(m.edit_notes||'',400)}));
   if(metadata.some(m=>m.asset_id&&!outputs.includes(m.asset_id)))fail('Media metadata is not an output.');
 
   if(current.review_retry===true){
@@ -795,7 +816,7 @@ async function api(req,e,u,path){
   if(parts[1]&&['PUT','POST'].includes(req.method)&&await get(e,'SELECT asset FROM render_uploads WHERE asset=? AND owner=?',parts[1],u.id))fail('This upload is managed by the renderer.',409);
   return uploadRoute(req,e,u,parts.slice(1))
  }
- if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_11.cmd"'});
+ if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_12.cmd"'});
  if(parts[0]==='renderer'){
   if(req.method==='GET')return json(await deviceState(e,u));
   if(req.method==='DELETE'){await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,'DELETE FROM renderer_state WHERE owner=?',u.id),statement(e,'UPDATE agent_claims SET created=0 WHERE owner=?',u.id)]);return json({ok:true})}

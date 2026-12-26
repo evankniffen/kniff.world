@@ -226,11 +226,11 @@ Posts and YouTube Studio. Receipts report last provider-confirmed visibility,
 upload state and video ID, not a guarantee of public availability or monetization.
 The renderer preserves originals; no paid service is used by these changes.
 
-### Windows renderer update (V11)
+### Windows renderer update (V12)
 
 On Production or Renderer settings, select **Download Windows update**. Close
 the existing renderer window before double-clicking the downloaded
-`SLOP_Update_11.cmd`. The self-contained patch includes the reviewed
+`SLOP_Update_12.cmd`. The self-contained patch includes the reviewed
 Python files and Windows launcher, checks their SHA-256 hashes, verifies Python syntax, acquires the
 existing export-folder lock, backs up prior files, and rolls back if replacing
 a file fails. The standard Downloads extraction path is detected; a folder
@@ -287,3 +287,7 @@ decoder. Word ownership by absolute midpoint avoids duplicates across chunks.
 No package downgrade, remote model API, or extra service is required. Retrying
 a job with the known error waits for a V11 renderer instead of being reclaimed
 by the old version.
+
+### V12 platform editing
+
+Choose Universal, TikTok, Instagram Reels, YouTube Shorts, Facebook Reels or Snapchat Spotlight when queuing clips. Native captions, Smart reframe, a short source-grounded hook, and platform-aware descriptions/tags are the new editing defaults for link jobs. Use Re-cut on a terminal clip job to create another preset without deleting previous outputs. V12 jobs wait for the V12 Windows renderer; use the authenticated Download Windows update button and double-click the file. See [editing research and benchmark](EDITING_RESEARCH.md) for evidence, implementation assumptions and limitations.

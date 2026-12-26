@@ -91,7 +91,7 @@ def similarity(a,b):
 def sequential(duration,length,count,cues=()):
     return [Highlight(s,min(length,duration-s),None,'Sequential window; no editorial score.','','') for s in (i*length for i in range(count)) if duration-s>=min(3,length)]
 
-def select(duration,target,count,cues,mode='Highlights'):
+def select(duration,target,count,cues,mode='Highlights',profile='Universal'):
     """Return nonoverlapping variable-duration highlights at or below the target.
     Never claim semantic selection when no meaningful transcript is available.
     Candidate generation and scoring remain bounded for hours-long transcripts.
@@ -156,7 +156,7 @@ def select(duration,target,count,cues,mode='Highlights'):
             density=min(1.,covered/max(.01,length))
             flow=min(1.,len(tok)/max(1,length)/2.4)
             opener=part[0].text
-            hook=bool(_HOOK.search(opener[:180]) or '?' in opener or re.search(r'\b\d+(?:\.\d+)?\b',opener))
+            hook=bool(_HOOK.search(opener[:100]) or '?' in opener or re.search(r'\b\d+(?:\.\d+)?\b',opener))
             response=' '.join(s.text for s in part[1:])
             response_words=words(response)
             explicit_payoff=bool(_PAYOFF.search(response or opener))
@@ -166,18 +166,26 @@ def select(duration,target,count,cues,mode='Highlights'):
             answered=bool('?' in opener and len(response_words)>=6 and part[-1].complete and not part[-1].text.endswith('?'))
             related=bool(terms(opener)&terms(response))
             payoff=explicit_payoff or answered or (len(response_words)>=7 and related and part[-1].complete and not part[-1].text.endswith('?'))
-            dependent=bool(_DEPENDENT.search(opener))
+            dependent=bool(_DEPENDENT.search(opener) or re.match(r'^(?:this|that|those|these|he|she|they|it) (?:is|are|was|were|has|have|said|did|does|would|will|can|could)\b',opener,re.I))
             intro=bool(_INTRO.search(opener))
             outro=any(_INTRO.search(s.text) for s in part[1:])
             open_question=part[-1].text.endswith('?') and not (len(part)==1 and explicit_payoff)
             complete=part[-1].complete and not _END_DEPENDENT.search(part[-1].text)
             fillers=len(_FILLER.findall(txt))/max(1,len(tok))
             novelty=len(key)/max(1,len(tok))
-            fit=min(1.,length/max(1,target*.78))
-            score=round(22*density+12*flow+12*min(1,novelty/.45)+10*fit+14*hook+13*payoff+13*complete+4*(not dependent)-16*dependent-30*intro-16*outro-14*(not complete)-min(12,85*fillers)-12*open_question)
+            # Short discovery formats favor a dense opening and concise completed payoff.
+            # FB/Snap are allowed more context but never pad a completed passage.
+            fit=min(1.,length/max(1,target*(.72 if profile in ('TikTok','Instagram Reels') else .78)))
+            opener_tokens=words(opener)
+            early_hook=bool(_HOOK.search(' '.join(opener_tokens[:7])) or ('?' in opener and len(opener_tokens)<=10))
+            quick_open=bool(early_hook or (len(opener_tokens)<=10 and len(terms(opener))>=3 and not dependent))
+            quick_score=(6 if profile in ('TikTok','Instagram Reels','YouTube Shorts','Snapchat Spotlight') else 3)*quick_open
+            if len(opener_tokens)>22:quick_score-=4
+            score=round(quick_score+22*density+12*flow+12*min(1,novelty/.45)+10*fit+14*hook+13*payoff+13*complete+4*(not dependent)-16*dependent-30*intro-16*outro-14*(not complete)-min(12,85*fillers)-12*open_question)
             score=max(0,min(100,score))
             reasons=[]
-            if hook:reasons.append('clear opening hook')
+            if early_hook:reasons.append('immediate source hook')
+            elif hook:reasons.append('clear opening hook')
             if payoff:reasons.append('setup and payoff')
             if complete:reasons.append('complete ending')
             if density>=.75:reasons.append('continuous speech')
