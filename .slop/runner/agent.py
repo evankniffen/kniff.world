@@ -2,7 +2,8 @@
 """Local free renderer. No remote code execution; only structured production jobs."""
 import argparse, getpass, json, os, pathlib, re, tempfile, time, urllib.request, urllib.error, urllib.parse, hashlib, uuid, secrets, threading, contextlib
 from slop import do_render, load
-RENDERER_VERSION=12
+from source_cache import SessionSourceCache
+RENDERER_VERSION=13
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 class APIError(RuntimeError):
@@ -15,7 +16,7 @@ class API:
         if not ((u.scheme=='https' and u.hostname and not u.username and not u.password) or (local_test and u.scheme=='http' and u.hostname in ('localhost','127.0.0.1'))):
             raise ValueError('HTTPS required except explicit localhost test.')
         if not re.fullmatch('[a-f0-9]{64}',key):raise ValueError('Expected 64-character renderer key.')
-        self.base=base.rstrip('/')+'/api/agent/';self.key=key;self.opener=urllib.request.build_opener(NoRedirect())
+        self.base=base.rstrip('/')+'/api/agent/';self.key=key;self.opener=urllib.request.build_opener(NoRedirect());self.source_cache=SessionSourceCache()
     def request(self,path,method='GET',data=None,binary=False,retry=False,claim=None,timeout=35):
         if not re.fullmatch(r'[a-zA-Z0-9_/-]+',path):raise ValueError('Invalid agent endpoint.')
         headers={'Authorization':'Bearer '+self.key}
@@ -244,7 +245,8 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
                     if j.get('youtube_url'):
                         if not allow_url:raise ValueError('URL imports are not enabled on this renderer.')
                         import url_import
-                        source,title=url_import.retrieve(j['youtube_url'],base,check)
+                        cache=getattr(api,'source_cache',None)
+                        source,title=cache.retrieve(j['youtube_url'],base,check,url_import.retrieve) if cache else url_import.retrieve(j['youtube_url'],base,check)
                         job['title']=title
                         job['source_url']=j['youtube_url']
                     elif j.get('local_source_id'):
@@ -280,7 +282,7 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
                         if source_stamp!=(after.st_size,after.st_mtime_ns):raise ValueError('Source changed while preparing clip.')
                         verified_source=hash.hexdigest()
                     job.update(source=str(source.resolve()) if j.get('local_source_id') else source.name,clip_seconds=j['clip_seconds'],max_clips=j['max_clips'],retain_audio=j['retain_audio']=='Retain authorized audio')
-                    for name in ('caption_mode','crop','caption_style','selection','hook','trim_start','trim_end','clip_profile'):
+                    for name in ('caption_mode','crop','caption_style','selection','hook','trim_start','trim_end','clip_profile','clip_strategy'):
                         if j.get(name):job[name]=j[name]
                     if model_path:job['model_path']=str(model_path.resolve())
                     if j.get('subtitle_text') and j.get('caption_mode')!='Off':
@@ -343,7 +345,7 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
                 info=metadata.get(path.name,{})
                 media.append({'asset_id':aid or '', 'title':info.get('title',path.stem)[:160],
                     'caption':info.get('caption',j.get('brief',''))[:4000],'disclosure':j.get('disclosure',''),'duration':info.get('duration',0),
-                    'score':info.get('score'),'reason':info.get('reason','')[:240],'framing':info.get('framing','')[:120], 'description':info.get('description','')[:1000], 'hashtags':info.get('hashtags','')[:300], 'post_caption':info.get('post_caption','')[:4000], 'file':path.name[:100], 'rendition':rendition if aid else '', 'clip_profile':info.get('clip_profile',j.get('clip_profile','Universal'))[:40], 'hook':str(info.get('hook',''))[:130], 'edit_notes':str(info.get('edit_notes',''))[:400]})
+                    'score':info.get('score'),'reason':info.get('reason','')[:240],'framing':info.get('framing','')[:120], 'description':info.get('description','')[:1000], 'hashtags':info.get('hashtags','')[:300], 'post_caption':info.get('post_caption','')[:4000], 'file':path.name[:100], 'rendition':rendition if aid else '', 'clip_profile':info.get('clip_profile',j.get('clip_profile','Universal'))[:40], 'hook':str(info.get('hook',''))[:130], 'edit_notes':str(info.get('edit_notes',''))[:400], **{k:info[k] for k in ('source_start','source_end','boundary_confidence','quality_flags','signals','shot_plan','clip_strategy','editorial_version') if k in info}})
             state='Ready' if count and count==len(uploaded) else 'Local ready' if count and exports else 'Failed'
             check('Finalizing',99);finishing=True
             api.request('finish','POST',{'job_id':jid,'claim':claim,'status':state,'outputs':uploaded,'local_count':count if exports else 0,'export_folder':relative,'media':media,'failure':warning,'source_title':job['title'] if j.get('youtube_url') else '', 'export_fingerprint':fingerprint if exports else ''},retry=True)
@@ -444,5 +446,7 @@ def main():
                     if args.once:raise
                     time.sleep(max(30,args.interval))
         except KeyboardInterrupt:print('Renderer stopped.')
-        finally:device.close()
+        finally:
+            device.close()
+            api.source_cache.close()
 if __name__=='__main__':main()

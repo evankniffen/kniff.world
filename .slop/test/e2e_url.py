@@ -14,7 +14,7 @@ def api(path,method='GET',data=None):
  return json.loads(op.open(req).read())
 key=api('renderer','POST',{})['key']
 test_url='https://youtu.be/aBcDEf123_4'
-queued=api('url-clips','POST',{'url':test_url,'settings':{'clip_profile':'YouTube Shorts','clip_seconds':3,'max_clips':2,'crop':'Fit with blur','retain_audio':'Mute','export_mode':'Cloud and local'}})['item']
+queued=api('url-clips','POST',{'url':test_url,'settings':{'clip_profile':'YouTube Shorts','clip_seconds':3,'max_clips':2,'crop':'Adaptive scene','clip_strategy':'More clips','retain_audio':'Mute','export_mode':'Cloud and local'}})['item']
 with tempfile.TemporaryDirectory() as tmp:
  root=pathlib.Path(tmp);exports=root/'exports';exports.mkdir()
  def fixture(url,folder,check):
@@ -28,8 +28,9 @@ with tempfile.TemporaryDirectory() as tmp:
   assert agent.process(agent.API(base+'/slop',key,True),exports,{},None,None,True)
  result=api('records/job/'+queued['id'])
  assert result['status']=='Ready',result
- assert result['clip_profile']=='YouTube Shorts' and result['required_renderer_version']==12
+ assert result['clip_profile']=='YouTube Shorts' and result['required_renderer_version']==13
  assert all(m['clip_profile']=='YouTube Shorts' and m['edit_notes'] for m in result['media']),result
+ assert all(m['editorial_version']==13 and m['source_end']>m['source_start'] and m['quality_flags'] and m['shot_plan'] for m in result['media']),result
  assert all(m['asset_id'] and m['rendition'] for m in result['media']),result
  assert result['title']=='Original URL fixture'
  assert result['media'] and all(m['description'] and m['hashtags'] and m['post_caption'] for m in result['media']),result

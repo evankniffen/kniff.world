@@ -306,38 +306,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     p.write_text(header+'\n'.join(lines)+'\n',encoding='utf-8')
     return bool(lines)
 
-def render(source,target,start,length,cues,job,check=None):
-    """Safe fixed filter input; no user-controlled FFmpeg commands or filter strings."""
-    crop=job.get('crop','Fit with blur')
-    framing_reason=crop
-    if crop=='Smart reframe':
-        if job.get('_source_portrait'):
-            center,framing_reason=None,'preserve portrait source'
-        else:center,framing_reason=framing.inspect(source,start,length,check)
-        if center is not None:
-            vf=f"crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='{framing.crop_expression(center)}':y='(ih-oh)/2',scale=1080:1920:flags=bicubic,setsar=1"
-        else:crop='Fit' if framing_reason=='preserve portrait source' else 'Fit with blur'
-    if crop=='Fill center':
-        vf="crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)',scale=1080:1920:flags=bicubic,setsar=1"
-    elif crop=='Fit':
-        vf='scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1'
-    elif crop=='Fit with blur':
-        vf='split[bg][fg];[bg]scale=180:320:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=180:320,boxblur=9:1,eq=brightness=-0.11:saturation=0.85,scale=1080:1920:flags=fast_bilinear[back];[fg]scale=1080:1920:force_original_aspect_ratio=decrease:flags=bicubic[front];[back][front]overlay=(W-w)/2:(H-h)*0.40,setsar=1'
-    elif crop!='Smart reframe':raise ValueError('Unknown crop style')
-    ass=target.with_suffix('.ass')
-    profile=job.get('clip_profile','Universal')
-    settings=publishing.profile_for(profile)
-    use=ass_file(ass,cues,start,length,job.get('caption_style','Native'),job.get('hook',''),job.get('disclosure',''),profile)
-    # Restrained enhancement with no facial smoothing, whitening, AI face alteration.
-    # Leave HDR handling and grading of potentially unusual source color spaces to FFmpeg.
-    if not job.get('_source_hdr'):
-        vf+=f",eq=contrast={settings['contrast']:.3f}:saturation={settings['saturation']:.3f}:brightness=0.006"
-    
-    if use:vf+=',ass='+ass.name
-    cmd=['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-y','-ss',str(start),'-i',str(source.resolve()),'-t',str(length),'-filter_complex_threads',str(worker_threads(4)),'-filter_complex','[0:V:0]'+vf+'[v]','-map','[v]','-r','30']
-    if job.get('retain_audio') is True:cmd+=['-map','0:a:0?','-c:a','aac','-b:a','128k','-af','acompressor=threshold=0.125:ratio=2:attack=8:release=120:makeup=1.3,alimiter=limit=0.84:level=0:latency=1','-ar','48000']
-    else:cmd+=['-an']
-    cmd+=['-c:v','libx264','-preset','superfast','-crf','22','-maxrate','4000k','-bufsize','8000k','-pix_fmt','yuv420p','-threads',str(worker_threads()),'-movflags','+faststart',str(target.resolve())]
+def _encode_process(cmd,target,length,check):
     # Poll the real FFmpeg child so canceled jobs stop within a second; no pipe deadlock.
     with tempfile.TemporaryFile() as log:
         process=subprocess.Popen(cmd,cwd=target.parent,stdout=subprocess.DEVNULL,stderr=log)
@@ -353,8 +322,138 @@ def render(source,target,start,length,cues,job,check=None):
             except subprocess.TimeoutExpired:process.kill();process.wait()
             raise
         if process.returncode:
-            log.seek(0,2);log.seek(max(0,log.tell()-1000))
-            raise ValueError('FFmpeg failed: '+log.read().decode('utf-8','replace'))
+            log.seek(0,2);log.seek(max(0,log.tell()-1200))
+            return 'FFmpeg failed: '+log.read().decode('utf-8','replace')
+    return None
+
+def _post_filters(job,settings,ass,use):
+    result=[]
+    # Preserve source tone and never synthesize backgrounds from other content.
+    # Existing HDR-safe path still avoids applying an SDR grade to HDR.
+    if not job.get('_source_hdr'):
+        result.append(f"eq=contrast={settings['contrast']:.3f}:saturation={settings['saturation']:.3f}:brightness=0.006")
+    if use:result.append('ass='+ass.name)
+    return ','.join(result) if result else 'null'
+
+def _output_args(job,target,length,audio_input='0'):
+    args=['-map','[v]','-r','30','-t',f'{length:.6f}']
+    if job.get('retain_audio') is True:
+        args+=['-map',f'{audio_input}:a:0?','-c:a','aac','-b:a','128k','-af','acompressor=threshold=0.125:ratio=2:attack=8:release=120:makeup=1.3,alimiter=limit=0.84:level=0:latency=1','-ar','48000']
+    else:args+=['-an']
+    args+=['-c:v','libx264','-preset','superfast','-crf','22','-maxrate','4000k','-bufsize','8000k','-pix_fmt','yuv420p','-threads',str(worker_threads()),'-movflags','+faststart',str(target.resolve())]
+    return args
+
+_CONTEXT_BG="scale=180:320:force_original_aspect_ratio=increase:force_divisible_by=2:flags=fast_bilinear,crop=180:320,boxblur=9:1,eq=brightness=-0.15:saturation=0.82,scale=1080:1920:flags=fast_bilinear"
+def _adaptive_composition(shot,channel,index,settings):
+    """Fixed-size output for every shot. Input labels/numbers come only from
+    trusted planner observations. No user-supplied FFmpeg graph fragments."""
+    prefix=f'q{index}'
+    src=f'[{channel}:V:0]'
+    result=f'[{prefix}frame]'
+    mode=shot.mode
+    if mode=='portrait':
+        graph=f'{src}setpts=PTS-STARTPTS,scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1{result}'
+    elif mode=='speaker':
+        expr=framing.crop_expression(shot.center)
+        graph=(f"{src}setpts=PTS-STARTPTS,crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='{expr}':y='(ih-oh)/2',scale=1080:1920:flags=bicubic,setsar=1{result}")
+    elif mode=='facecam+context':
+        x,y,w,h=shot.roi
+        # The crop is only from observed source pixels. The whole source
+        # remains independently visible, including gameplay/layout context.
+        # Keep both panels above caption area and below title/disclosure as
+        # much as the selected platform's conservative safe region allows.
+        cap_top=1920-int(settings['margin'])-155
+        face_start=355
+        face_h=350 if cap_top>=1250 else 280
+        context_start=face_start+face_h+35
+        context_h=max(260,min(645,cap_top-context_start))
+        graph=(
+            f'{src}setpts=PTS-STARTPTS,split=3[{prefix}bg][{prefix}wide][{prefix}face];'
+            f'[{prefix}bg]{_CONTEXT_BG}[{prefix}back];'
+            f'[{prefix}wide]scale=1080:{context_h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic[{prefix}wide2];'
+            f"[{prefix}face]crop=w='trunc(iw*{w:.5f}/2)*2':h='trunc(ih*{h:.5f}/2)*2':x='iw*{x:.5f}':y='ih*{y:.5f}',"
+            f'scale=960:{face_h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic[{prefix}face2];'
+            f'[{prefix}back][{prefix}face2]overlay=(W-w)/2:{face_start}+({face_h}-h)/2[{prefix}top];'
+            f'[{prefix}top][{prefix}wide2]overlay=(W-w)/2:{context_start}+({context_h}-h)/2,setsar=1{result}')
+    else:
+        # Wide/context framing protects screen content rather than crop away
+        # half of a game HUD, slide, second speaker, or other foreground detail.
+        graph=(f'{src}setpts=PTS-STARTPTS,split[{prefix}bg][{prefix}wide];'
+               f'[{prefix}bg]{_CONTEXT_BG}[{prefix}back];'
+               f'[{prefix}wide]scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic[{prefix}front];'
+               f'[{prefix}back][{prefix}front]overlay=(W-w)/2:(H-h)*0.36,setsar=1{result}')
+    return graph,result
+
+def _adaptive_command(source,target,start,length,plan,job,settings,post):
+    shots=plan.shots
+    # Single decode input for static compositions. Multiple independent
+    # bounded seeks only for real layout changes, avoiding a split/trim/
+    # concat graph buffering an entire 1080 x 1920 video in RAM.
+    cmd=['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-y']
+    separate_audio=len(shots)>1 and job.get('retain_audio') is True
+    if separate_audio:
+        cmd+=['-ss',f'{start:.6f}','-t',f'{length:.6f}','-threads','1','-i',str(source.resolve())]
+    offset=int(separate_audio)
+    graphs=[];labels=[]
+    for i,shot in enumerate(shots):
+        duration=shot.end-shot.start
+        cmd+=['-ss',f'{start+shot.start:.6f}','-t',f'{duration:.6f}','-threads','2','-i',str(source.resolve())]
+        graph,result=_adaptive_composition(shot,i+offset,i,settings)
+        label=f'[shot{i}]';labels.append(label)
+        # The two-frame clone pad covers fractional source frame boundaries;
+        # exact trim after CFR normalization prevents temporal gaps or overlap.
+        graphs.append(graph + f';{result}fps=30,tpad=stop_mode=clone:stop_duration=0.067,trim=duration={duration:.6f},setpts=PTS-STARTPTS{label}')
+    if len(labels)>1:graphs.append(''.join(labels)+f'concat=n={len(labels)}:v=1:a=0[composed]');final='[composed]'
+    else:final=labels[0]
+    graphs.append(final+post+'[v]')
+    cmd+=['-filter_complex_threads',str(worker_threads(4)),'-filter_complex',';'.join(graphs)]
+    cmd+=_output_args(job,target,length)
+    return cmd
+
+def render(source,target,start,length,cues,job,check=None):
+    """Safe fixed filter input; no user-controlled FFmpeg commands or filter strings."""
+    crop=job.get('crop','Fit with blur')
+    ass=target.with_suffix('.ass')
+    profile=job.get('clip_profile','Universal')
+    settings=publishing.profile_for(profile)
+    use=ass_file(ass,cues,start,length,job.get('caption_style','Native'),job.get('hook',''),job.get('disclosure',''),profile)
+    post=_post_filters(job,settings,ass,use)
+    if crop=='Adaptive scene':
+        if job.get('_source_portrait'):
+            scenes=framing.context_plan(length,'preserve portrait source',True)
+        else:
+            scenes=framing.inspect_adaptive(source,start,length,check,settings['margin'])
+        # If the adaptive encoding graph is unsupported for a particular
+        # authorized video, keep the video intact via a single whole-source
+        # framing pass. Only FFmpeg failures trigger fallback, not cancel/
+        # timeout exceptions. An actual source failure is not hidden.
+        error=_encode_process(_adaptive_command(source,target,start,length,scenes,job,settings,post),target,length,check)
+        if error and any(s.mode in ('speaker','facecam+context','portrait') for s in scenes.shots):
+            scenes=framing.context_plan(length,'adaptive encoding fallback; full source retained')
+            error=_encode_process(_adaptive_command(source,target,start,length,scenes,job,settings,post),target,length,check)
+        if error:raise ValueError(error)
+        job['_shot_plan']=scenes.public()
+        return use,scenes.summary()
+    framing_reason=crop
+    if crop=='Smart reframe':
+        if job.get('_source_portrait'):
+            center,framing_reason=None,'preserve portrait source'
+        else:center,framing_reason=framing.inspect(source,start,length,check)
+        if center is not None:
+            vf=f"crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='{framing.crop_expression(center)}':y='(ih-oh)/2',scale=1080:1920:flags=bicubic,setsar=1"
+        else:crop='Fit' if framing_reason=='preserve portrait source' else 'Fit with blur'
+    if crop=='Fill center':
+        vf="crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)',scale=1080:1920:flags=bicubic,setsar=1"
+    elif crop=='Fit':
+        vf='scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1'
+    elif crop=='Fit with blur':
+        vf='split[bg][fg];[bg]scale=180:320:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=180:320,boxblur=9:1,eq=brightness=-0.11:saturation=0.85,scale=1080:1920:flags=fast_bilinear[back];[fg]scale=1080:1920:force_original_aspect_ratio=decrease:flags=bicubic[front];[back][front]overlay=(W-w)/2:(H-h)*0.40,setsar=1'
+    elif crop!='Smart reframe':raise ValueError('Unknown crop style')
+    vf+=','+post
+    cmd=['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-y','-ss',str(start),'-i',str(source.resolve()),'-filter_complex_threads',str(worker_threads(4)),'-filter_complex','[0:V:0]'+vf+'[v]']
+    cmd+=_output_args(job,target,length)
+    error=_encode_process(cmd,target,length,check)
+    if error:raise ValueError(error)
     return use,framing_reason
 
 def clip_title(cues,start,duration,fallback):

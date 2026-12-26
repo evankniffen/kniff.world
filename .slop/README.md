@@ -226,11 +226,11 @@ Posts and YouTube Studio. Receipts report last provider-confirmed visibility,
 upload state and video ID, not a guarantee of public availability or monetization.
 The renderer preserves originals; no paid service is used by these changes.
 
-### Windows renderer update (V12)
+### Windows renderer update (V13)
 
 On Production or Renderer settings, select **Download Windows update**. Close
 the existing renderer window before double-clicking the downloaded
-`SLOP_Update_12.cmd`. The self-contained patch includes the reviewed
+`SLOP_Update_13.cmd`. The self-contained patch includes the reviewed
 Python files and Windows launcher, checks their SHA-256 hashes, verifies Python syntax, acquires the
 existing export-folder lock, backs up prior files, and rolls back if replacing
 a file fails. The standard Downloads extraction path is detected; a folder
@@ -240,9 +240,8 @@ Windows registry PATH and known WinGet FFmpeg package locations, verifies both
 FFmpeg and ffprobe, and offers an interactive WinGet install only if necessary.
 It never modifies system PATH. The launcher starts again and
 prompts for the existing renderer key. There is no remote command-execution
-or remote installation channel. The dashboard identifies version 11 by
-heartbeat; URL jobs wait for version 8 instead of being claimed by older
-URL renderers. Ordinary file rendering remains compatible.
+or remote installation channel. The dashboard identifies version 13 by heartbeat. V13 editorial jobs are not
+claimed by older renderers; legacy jobs keep their existing version requirements.
 
 The owner can now import Google OAuth Web application client credentials
 from the Social accounts screen. First enable YouTube Data API v3 and create
@@ -288,6 +287,26 @@ No package downgrade, remote model API, or extra service is required. Retrying
 a job with the known error waits for a V11 renderer instead of being reclaimed
 by the old version.
 
-### V12 platform editing
+### Platform-aware editing (V12 and V13)
 
 Choose Universal, TikTok, Instagram Reels, YouTube Shorts, Facebook Reels or Snapchat Spotlight when queuing clips. Native captions, Smart reframe, a short source-grounded hook, and platform-aware descriptions/tags are the new editing defaults for link jobs. Use Re-cut on a terminal clip job to create another preset without deleting previous outputs. V12 jobs wait for the V12 Windows renderer; use the authenticated Download Windows update button and double-click the file. See [editing research and benchmark](EDITING_RESEARCH.md) for evidence, implementation assumptions and limitations.
+
+
+### V13 adaptive clipping and review
+
+The link wizard defaults to Best moments, Adaptive scene, platform-native
+captions, and cloud + local review. Pick More clips only when you need a broader
+selection; both strategies treat actual speech boundaries as constraints,
+not arbitrary slicing. An upper clip count is a maximum, not a quota.
+Choose a longer target when the story needs room. A flagged, uncertain
+candidate is for manual review; silence-only material has no verified spoken
+story. See [V13 editorial evidence and validation](EDITORIAL_V13.md).
+
+Adaptive scene uses bounded scene sampling and optional local OpenCV
+face detection. It retains context when uncertain, keeps portrait sources
+intact, and can switch between speaker crop, face detail with whole scene,
+and whole scene. It is not a lip-reading, active-speaker, or gaming-event model.
+Review displays actual source ranges, editorial boundary and story signals,
+reason flags and seekable layout segments. Refine this moment queues an
+independent one-clip search around that source range. All publication remains
+reviewed explicitly, not automatic. Use only original or authorized media.

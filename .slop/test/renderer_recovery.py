@@ -11,10 +11,32 @@ with tempfile.TemporaryDirectory() as d:
  assert any((x/'partial.txt').exists() for x in out.glob(ident+'.interrupted-*'))
  assert do_render(j,base,out,recover=True)==ident
  assert updates and updates[0][1]==2
- cues=[(i*1.5,i*1.5+1.2,'This is a different example '+str(i)) for i in range(10000)]
- start=time.perf_counter();clips=windows(15000,35,20,cues,'Highlights');elapsed=time.perf_counter()-start
+ # A huge indivisible speech region is NOT a source of arbitrary edits.
+ continuous=[(i*1.5,i*1.5+1.2,'the speaker continues explaining the procedure') for i in range(10000)]
+ assert windows(15000,35,20,continuous,'Highlights')==[]
+ # Separately exercise performance on actual complete grammatical moments.
+ # Every timed cue is synthetic, and topical passages have long clear gaps.
+ subjects=[('printer nozzles','cleaning cycles dissolve dry ink'),
+   ('bicycle tire pressure','a steady gauge reading identifies puncture risk'),
+   ('sourdough oven temperature','consistent heat improves crust texture'),
+   ('solar panel output','unobstructed sunlight generates steady electricity'),
+   ('camera lens exposure','aperture calibration prevents washed out photographs')]
+ cues=[]
+ for i in range(10000):
+  moment,line=divmod(i,3);subject,answer=subjects[moment%len(subjects)]
+  a=moment*15+line*4
+  t=(f'Why should technicians check {subject} before operation?',
+     f'The main reason is that {answer}.',
+     f'Because {answer}, routine inspection helps prevent damage.')[line]
+  cues.append((a,a+3.7,t))
+ duration=cues[-1][1]+1
+ start=time.perf_counter();clips=windows(duration,35,20,cues,'Highlights');elapsed=time.perf_counter()-start
  assert 1<=len(clips)<=20 and all(a[0]+a[1]<=b[0]+.001 for a,b in zip(clips,clips[1:]))
- print(f'RECOVERY PASS: partial output preserved and verified export reused. 10,000-cue highlight selection: {elapsed:.3f}s (local CPU).')
+ assert all(0<length<=35.0001 and 0<=start<=duration-length+1e-7 for start,length in clips)
+ assert all(not (a+1e-7<start<b-1e-7 or a+1e-7<start+length<b-1e-7)
+  for start,length in clips for a,b,_ in cues)
+ assert elapsed<60
+ print(f'RECOVERY PASS: partial output preserved, verified export reused; no cuts in long continuous speech. 10,000 complete cue selection: {elapsed:.3f}s (local CPU).')
 
 # Review-only recovery uses only verified existing export bytes. No acquisition,
 # no re-rendering and no re-encoding of an already uploaded review copy.

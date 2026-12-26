@@ -49,7 +49,7 @@ def asset(base,p):
     if not a.is_file(): raise ValueError(f"Missing asset: {a}")
     return a
 def digest(j,base,verified_source=None):
-    version='slop-v12' if j['format']=='clip' else 'slop-v6'
+    version='slop-v13' if j['format']=='clip' else 'slop-v6'
     h=hashlib.sha256(((version+('-local:' if verified_source else ':'))+json.dumps(j,sort_keys=True,ensure_ascii=False)).encode())
     paths=[]
     if j['format']=='clip':
@@ -230,6 +230,16 @@ def make_promo(folder, slides, j):
     for p in files:p.unlink()
     concat.unlink()
     return target
+def speech_search_range(cues,left,right,duration):
+    """Snap search edges inward to full original utterances/cue groups."""
+    clean=highlights.normalize_cues(cues,duration)
+    spans=[(a,b) for a,b,_ in clean]+[(u.start,u.end) for u in highlights.sentences(clean,duration)]
+    for a,b in sorted(spans):
+        if a<left<b:left=b
+    for a,b in sorted(spans,key=lambda t:t[1],reverse=True):
+        if a<right<b:right=a
+    return left,right
+
 def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None):
     update=checkpoint or (lambda *_:None)
     update('Validating source',2)
@@ -266,6 +276,7 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
         else:
             src=asset(base,j['source']);duration,has_audio,portrait,hdr,_=probe_details(src)
             profile=j.get('clip_profile','Universal');settings=publishing.profile_for(profile)
+            strategy=j.get('clip_strategy','Best moments')
             count=int(j.get('max_clips',3));length=float(j.get('clip_seconds',settings['seconds']))
             if not 1<=count<=20 or not 3<=length<=180:raise ValueError("max_clips 1–20, clip_seconds 3–180")
             cues=transcript(asset(base,j['captions_srt'])) if j.get('captions_srt') else []
@@ -280,9 +291,15 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
             left=float(j.get('trim_start') or 0);right=min(duration,float(j.get('trim_end') or duration))
             if not (0<=left<right<=duration) or right-left<min(3,duration):raise ValueError('Invalid trim window.')
             update('Selecting clips',30)
+            # A requested trim window is a search range, not an instruction to
+            # hard-cut a word. Exclude speech crossing either edge before
+            # constructing a relative timeline; keep the original cue times.
+            left,right=speech_search_range(cues,left,right,duration)
+            if right-left<min(3,duration):raise ValueError('Trim window contains no safe complete speech region. Widen the search range.')
             shifted=clipper.slice_cues(cues,left,right-left,relative=True,strict=True)
-            windows=highlights.select(right-left,length,count,shifted,j.get('selection','Highlights'),profile)
-            if not windows:raise ValueError('No usable clip interval was found. Try a shorter clip duration.')
+            if cues and not shifted:raise ValueError('No complete speech inside this search window. Widen the source range.')
+            windows=highlights.select(right-left,length,count,shifted,j.get('selection','Highlights'),profile,strategy=strategy)
+            if not windows:raise ValueError('No complete standalone moment fits this window. Increase target length, widen trim, choose More clips, or use improved timed captions.')
             for i,choice in enumerate(windows):
                 relative,length=choice.start,choice.length
                 progress=35+int(42*i/max(1,len(windows)));stage='Encoding clip '+str(i+1)+'/'+str(len(windows));update(stage,progress)
@@ -295,27 +312,32 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
                 # within this interval, not adjacent text beyond trim edges.
                 copy_cues=clipper.slice_cues(cues,start,length,strict=True)
                 excerpt=highlights.tidy(' '.join(t for _,_,t in copy_cues))
-                units=highlights.sentences(copy_cues)
-                title=publishing.title_for(units[0].text if units else '',f'{j["title"]} - {i+1}')
-                hook=j.get('hook','') or (publishing.opener(units[0].text) if units and choice.score is not None and choice.score>=55 else '')
+                copy=publishing.editorial_copy(excerpt,j['title'],getattr(choice,'title',''),j.get('caption',''),j.get('disclosure',''),j.get('affiliate_url',''),profile)
+                title=copy.pop('title')
+                copy_flags=copy.pop('copy_flags',[])
+                hook=j.get('hook','') or getattr(choice,'hook_text','')
                 render_job={**j,'clip_profile':profile,'hook':hook,'_source_portrait':portrait,'_source_hdr':hdr}
                 burned,framing_reason=clipper.render(src,p,start,length,clip_cues,render_job,lambda:update(stage,progress))
                 notes='{} captions; {}; {}'.format(j.get('caption_style','Native'),framing_reason,'no HDR grade' if hdr else 'restrained profile grade')
                 if profile=='Snapchat Spotlight' and length<30:notes+='; under 30 s — below Spotlight monetization duration'
                 if profile=='TikTok' and length<60:notes+='; under 1 minute — discovery edit, below Creator Rewards duration'
                 # Explicit hook remains an author-provided overlay; automatic hook is exact source speech.
-                editorial={'clip_profile':profile,'hook':hook,'edit_notes':notes}
+                editorial={'editorial_version':13,'clip_profile':profile,'clip_strategy':strategy,'hook':hook,'edit_notes':notes,
+                           'source_start':round(start,3),'source_end':round(start+length,3),
+                           'boundary_confidence':getattr(choice,'boundary_confidence',None),
+                           'quality_flags':list(dict.fromkeys([*getattr(choice,'quality_flags',()),*copy_flags]))[:8],
+                           'signals':getattr(choice,'signals',{}),
+                           'shot_plan':render_job.get('_shot_plan',[])[:12]}
 
                 caption=excerpt[:300].rsplit(' ',1)[0] if len(excerpt)>300 else excerpt
                 caption=caption or j.get('caption','')
-                copy=publishing.copy_for(title,excerpt,j.get('caption',''),j.get('disclosure',''),j.get('affiliate_url',''),profile)
                 actual=verify_video(p,length)
                 clips.append({'file':p.name,'start':round(start,3),'duration':actual,'title':title,'captions':bool(clip_cues and sidecar.exists()),'overlays':burned,'score':choice.score,'reason':choice.reason,'framing':framing_reason,'caption':caption,**copy,**editorial})
                 assets.append(p)
                 copy_path=p.with_suffix('.txt');copy_path.write_text(title+'\n\n'+copy['post_caption']+'\n',encoding='utf-8');assets.append(copy_path)
                 clip_rows.append({'file':p.name,'title':title,'caption':caption,'disclosure':j.get('disclosure',''),'start_seconds':round(start,3),'duration_seconds':actual,'captions':bool(clip_cues and sidecar.exists()),'editorial_score':choice.score,'selection_reason':choice.reason,'framing':framing_reason,**copy,**editorial})
             with (folder/'publishing.csv').open('w',newline='',encoding='utf-8-sig') as f:
-                w=csv.DictWriter(f,fieldnames=['file','title','caption','disclosure','start_seconds','duration_seconds','captions','editorial_score','selection_reason','framing','description','hashtags','post_caption','clip_profile','hook','edit_notes']);w.writeheader();w.writerows({k:(chr(39)+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()} for row in clip_rows)
+                w=csv.DictWriter(f,fieldnames=['file','title','caption','disclosure','start_seconds','duration_seconds','captions','editorial_score','selection_reason','framing','description','hashtags','post_caption','clip_profile','hook','edit_notes','editorial_version','clip_strategy','source_start','source_end','boundary_confidence','quality_flags','signals','shot_plan']);w.writeheader();w.writerows({k:(json.dumps(v,ensure_ascii=False) if isinstance(v,(list,dict,tuple)) else chr(39)+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()} for row in clip_rows)
         update('Verifying export files',80)
         dump(folder/'render_manifest.json',{'id':jid,'job':j,'files':[{'name':p.name,'bytes':p.stat().st_size,'sha256':file_sha256(p)} for p in assets],'video_outputs':clips,'created':now(),'publishing_status':'not_published'})
         caption=str(j.get('caption',j['title']));disclosure=str(j.get('disclosure',''));url=str(j.get('affiliate_url',''))
