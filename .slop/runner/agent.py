@@ -2,6 +2,7 @@
 """Local free renderer. No remote code execution; only structured production jobs."""
 import argparse, getpass, json, os, pathlib, re, tempfile, time, urllib.request, urllib.error, urllib.parse, hashlib, uuid, secrets, threading, contextlib
 from slop import do_render, load
+RENDERER_VERSION=8
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 class APIError(RuntimeError):
@@ -60,7 +61,7 @@ class Device:
         self.thread=threading.Thread(target=self.loop,daemon=True)
     def pulse(self):
         with self.lock:
-            job,claim=self.job,self.claim;payload={'allow_auto':self.allowed,'allow_url':self.allow_url}
+            job,claim=self.job,self.claim;payload={'allow_auto':self.allowed,'allow_url':self.allow_url,'renderer_version':RENDERER_VERSION}
             if job:payload.update(job_id=job,claim=claim,stage=self.stage,progress=self.progress)
         try:
             result=self.api.request('heartbeat','POST',payload,timeout=8)
@@ -143,7 +144,7 @@ def scan_inbox(inbox,cache,settle_seconds=5):
 
 def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_url=False):
     requested=secrets.token_hex(32)
-    payload=api.request('next','POST',{'claim':requested,'accept_url':bool(allow_url)},retry=True)
+    payload=api.request('next','POST',{'claim':requested,'accept_url':bool(allow_url),'renderer_version':RENDERER_VERSION},retry=True)
     j=payload.get('job')
     if not j:return False
     claim=payload['claim'];jid=j['id'];uploaded=[];media=[];count=0;relative=''

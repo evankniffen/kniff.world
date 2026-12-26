@@ -225,3 +225,30 @@ The server never retries ambiguous publishing responses automatically; check
 Posts and YouTube Studio. Receipts report last provider-confirmed visibility,
 upload state and video ID, not a guarantee of public availability or monetization.
 The renderer preserves originals; no paid service is used by these changes.
+
+### Windows renderer update (V8)
+
+On Production or Renderer settings, select **Download Windows update**. Close
+the existing renderer window before double-clicking the downloaded
+`SLOP_Update.cmd`. The self-contained patch includes the three reviewed
+Python files, checks their SHA-256 hashes, verifies Python syntax, acquires the
+existing export-folder lock, backs up prior files, and rolls back if replacing
+a file fails. The standard Downloads extraction path is detected; a folder
+picker is used if necessary. Existing models, environment, opt-in markers,
+inbox, exports and launcher are preserved. The launcher starts again and
+prompts for the existing renderer key. There is no remote command-execution
+or remote installation channel. The dashboard identifies version 8 by
+heartbeat; URL jobs wait for version 8 instead of being claimed by older
+URL renderers. Ordinary file rendering remains compatible.
+
+The owner can now import Google OAuth Web application client credentials
+from the Social accounts screen. First enable YouTube Data API v3 and create
+a Web application OAuth client in Google Cloud, using the displayed callback.
+The client JSON or ID/secret fields are encrypted with the existing
+Cloudflare OAUTH_ENCRYPTION_KEY, never returned in workspace data, and
+server-side OAuth uses PKCE/state. Never submit a Google account password.
+Existing Cloudflare-provisioned app credentials still take precedence.
+App credentials cannot be replaced while any YouTube authorization or pending
+OAuth flow exists. The user must still authorize individual social accounts.
+Other tracked platforms remain export-only until their real official
+developer access and supported publishing integrations are available.

@@ -1,5 +1,6 @@
 import {loginPage, dashboardPage, css} from './ui.mjs';
 import {clientScript} from './client-bundle.mjs';
+import {windowsUpdater} from './renderer-updater.mjs';
 import {youtubeLink} from './url-source.mjs';
 import {commissionCents,scenario,totals,promoCopy,parseCSV} from './commerce.mjs';
 const P='/slop', DAY=86400000, CHUNK=512*1024, FILE_LIMIT=16*1024*1024, USER_LIMIT=40*1024*1024, TOTAL_LIMIT=160*1024*1024, LEASE=240000, ONLINE=100000;
@@ -165,7 +166,7 @@ function publicAsset(a){return {id:a.id,name:a.name,mime:a.mime,size:a.size,righ
 function record(r){const {agent_claim,agent_receipt,agent_finish_hash,...p}=JSON.parse(r.payload);return {id:r.id,kind:r.kind,...p,created:r.created,updated:r.updated}}
 function jobSummary(r){const j=record(r);return {id:j.id,kind:j.kind,title:j.title,format:j.format,youtube_url:j.youtube_url||'',status:j.status,created:j.created,updated:j.updated,stage:j.stage||'',progress:j.progress||0,attempts:j.attempts||0,local_count:j.local_count||0,output_count:j.output_count??(j.outputs||[]).length,media_count:j.media_count??(j.media||[]).length,export_folder:j.export_folder||'',failure:(j.failure||'').slice(0,300),offer_id:j.offer_id||'',product_id:j.product_id||'',affiliate_id:j.affiliate_id||'',ugc_id:j.ugc_id||''}}
 const defaults={enabled:false,rights:'',brief:'',clip_seconds:35,max_clips:5,caption_mode:'Auto speech',crop:'Fit with blur',caption_style:'Bold',selection:'Highlights',retain_audio:'Mute',export_mode:'Local only'};
-async function automation(e,u){const r=await get(e,'SELECT payload FROM automation_settings WHERE owner=?',u.id);const saved=r?JSON.parse(r.payload):{};const {url_capable,...preset}=saved;return {...defaults,...preset}}
+async function automation(e,u){const r=await get(e,'SELECT payload FROM automation_settings WHERE owner=?',u.id);const saved=r?JSON.parse(r.payload):{};const {url_capable,renderer_version,...preset}=saved;return {...defaults,...preset}}
 async function saveAutomation(req,e,u){
  const x=await smallJSON(req,10000);if(typeof x.enabled!=='boolean')fail('Invalid automation setting.');
  const settings={enabled:x.enabled};
@@ -177,10 +178,10 @@ async function saveAutomation(req,e,u){
  }
  if(settings.caption_mode==='Provided SRT')fail('Use Auto speech (matching SRT takes precedence) or Off.');
  if(settings.retain_audio==='Retain authorized audio'&&x.enabled&&x.audio_authorized!==true)fail('Confirm audio rights.');
- await write(e,"INSERT INTO automation_settings VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET payload=json_set(excluded.payload,'$.url_capable',COALESCE(json_extract(automation_settings.payload,'$.url_capable'),0)),updated=excluded.updated",u.id,JSON.stringify(settings),clock());
+ await write(e,"INSERT INTO automation_settings VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET payload=json_set(excluded.payload,'$.url_capable',COALESCE(json_extract(automation_settings.payload,'$.url_capable'),0),'$.renderer_version',COALESCE(json_extract(automation_settings.payload,'$.renderer_version'),0)),updated=excluded.updated",u.id,JSON.stringify(settings),clock());
  return json(settings);
 }
-async function deviceState(e,u){const [d,key]=await Promise.all([get(e,"SELECT r.seen,r.allow_auto,COALESCE(json_extract(a.payload,'$.url_capable'),0) AS url_capable FROM renderer_state r LEFT JOIN automation_settings a ON a.owner=r.owner WHERE r.owner=?",u.id),get(e,'SELECT hash FROM agent_keys WHERE owner=?',u.id)]);return {connected:!!key,online:!!key&&!!d&&d.seen>clock()-ONLINE,seen:d?.seen||0,allow_auto:!!key&&!!d?.allow_auto,allow_url:!!key&&!!d&&d.seen>clock()-ONLINE&&!!d.url_capable&&u.role==='owner'}}
+async function deviceState(e,u){const [d,key]=await Promise.all([get(e,"SELECT r.seen,r.allow_auto,COALESCE(json_extract(a.payload,'$.url_capable'),0) AS url_capable,COALESCE(json_extract(a.payload,'$.renderer_version'),0) AS renderer_version FROM renderer_state r LEFT JOIN automation_settings a ON a.owner=r.owner WHERE r.owner=?",u.id),get(e,'SELECT hash FROM agent_keys WHERE owner=?',u.id)]);return {connected:!!key,online:!!key&&!!d&&d.seen>clock()-ONLINE,seen:d?.seen||0,renderer_version:d?.renderer_version||0,allow_auto:!!key&&!!d?.allow_auto,allow_url:!!key&&!!d&&d.seen>clock()-ONLINE&&!!d.url_capable&&u.role==='owner'}}
 async function recoverExpired(e,u){
  const cutoff=clock()-LEASE;
  const stale=await get(e,"SELECT id FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Rendering' AND NOT EXISTS(SELECT 1 FROM agent_claims WHERE job=records.id AND owner=? AND created>?) LIMIT 1",u.id,u.id,cutoff);
@@ -198,7 +199,7 @@ async function production(e,u,recover=true){
 async function workspace(e,u){
  const [p,stats,assets,links,uploads,rows,team,invites]=await Promise.all([production(e,u),get(e,'SELECT COALESCE(SUM(size),0) used FROM assets WHERE owner=?',u.id),all(e,'SELECT id,name,mime,size,rights,state,created FROM assets WHERE owner=? ORDER BY created DESC LIMIT 200',u.id),all(e,'SELECT id,provider,channel,title,updated FROM oauth_links WHERE owner=?',u.id),all(e,'SELECT channel,asset,state,video_id,updated FROM private_uploads WHERE owner=? ORDER BY updated DESC LIMIT 200',u.id),all(e,"SELECT * FROM records WHERE owner=? AND kind!='job' ORDER BY updated DESC LIMIT 1000",u.id),u.role==='owner'?all(e,"SELECT id,name,created,disabled FROM users WHERE role='member' ORDER BY created DESC LIMIT 500"):[],u.role==='owner'?all(e,'SELECT hash AS id,name,used,created,expires FROM invites ORDER BY created DESC LIMIT 100'):[]]);
  const publications=(await all(e,"SELECT * FROM records WHERE owner=? AND kind='publication' ORDER BY updated DESC LIMIT 200",u.id)).map(record);
- const out={...p,publications,me:{...u,storage:{used:stats.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK},youtube:googleReady(e)},assets:assets.map(publicAsset),links,privateUploads:uploads,members:team,invites,channel:[],campaign:[],partner:[],post:[],ledger:[],product:[],affiliate:[],ugc:[],deliverable:[]};
+ const out={...p,publications,me:{...u,storage:{used:stats.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK},youtube:googleReady(e),oauth_key_ready:oauthKeyReady(e)},assets:assets.map(publicAsset),links,privateUploads:uploads,members:team,invites,channel:[],campaign:[],partner:[],post:[],ledger:[],product:[],affiliate:[],ugc:[],deliverable:[]};
  for(const r of rows)if(Array.isArray(out[r.kind]))out[r.kind].push(record(r));
  out.commerce=commerceSummary(out);return out;
 }
@@ -446,6 +447,37 @@ function googleReady(e){return Boolean(e.GOOGLE_CLIENT_ID&&e.GOOGLE_CLIENT_SECRE
 async function keyFor(e){return crypto.subtle.importKey('raw',Uint8Array.from(e.OAUTH_ENCRYPTION_KEY.match(/../g),s=>parseInt(s,16)),{name:'AES-GCM'},false,['encrypt','decrypt'])}
 async function seal(e,id,data){const iv=bytes(12),cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(id)},await keyFor(e),enc.encode(JSON.stringify(data)));return [b64(iv),b64(new Uint8Array(cipher))]}
 async function unseal(e,row){return JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(row.nonce),additionalData:enc.encode(row.id)},await keyFor(e),unb64(row.ciphertext))))}
+const GOOGLE_APP_RECORD='slop-google-oauth-app';
+function oauthKeyReady(e){return /^[a-f0-9]{64}$/.test(e.OAUTH_ENCRYPTION_KEY||'')}
+async function googleEnvironment(e){
+ if(googleReady(e)||!oauthKeyReady(e))return e;
+ const row=await get(e,"SELECT payload FROM records WHERE owner='owner' AND kind='oauth_app' AND id=?",GOOGLE_APP_RECORD);
+ if(!row)return e;
+ try{
+  const data=await unseal(e,{id:GOOGLE_APP_RECORD,...JSON.parse(row.payload)});
+  if(typeof data.client_id!=='string'||typeof data.client_secret!=='string')return e;
+  return {...e,GOOGLE_CLIENT_ID:data.client_id,GOOGLE_CLIENT_SECRET:data.client_secret}
+ }catch{return e}
+}
+async function googleSetup(req,e,u){
+ requireOwner(u);
+ const redirect_uri=e.ORIGIN+P+'/oauth/google/callback';
+ if(req.method==='GET'){
+  const effective=await googleEnvironment(e);
+  return json({encryption_ready:oauthKeyReady(e),configured:googleReady(effective),cloudflare_configured:googleReady(e),redirect_uri})
+ }
+ if(req.method!=='POST')fail('Not found.',404);
+ if(!oauthKeyReady(e))fail('OAuth encryption key is not installed.',503);
+ if(googleReady(e))fail('Google credentials are managed in Cloudflare.',409);
+ const x=await smallJSON(req,10000);
+ if(typeof x.client_id!=='string'||!/^[A-Za-z0-9_-]{5,220}\.apps\.googleusercontent\.com$/.test(x.client_id)||typeof x.client_secret!=='string'||!/^[A-Za-z0-9_-]{10,300}$/.test(x.client_secret))fail('Choose a valid Google OAuth web application client ID and secret.');
+ const [nonce,ciphertext]=await seal(e,GOOGLE_APP_RECORD,{client_id:x.client_id,client_secret:x.client_secret});
+ // Do not invalidate existing account tokens or an in-flight OAuth flow.
+ const now=clock();
+ const changed=await write(e,"INSERT INTO records SELECT ?,'owner','oauth_app',?,?,? WHERE NOT EXISTS(SELECT 1 FROM oauth_links WHERE provider='youtube') AND NOT EXISTS(SELECT 1 FROM oauth_pending WHERE expires>?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated=excluded.updated WHERE records.owner='owner' AND records.kind='oauth_app' AND NOT EXISTS(SELECT 1 FROM oauth_links WHERE provider='youtube') AND NOT EXISTS(SELECT 1 FROM oauth_pending WHERE expires>?)",GOOGLE_APP_RECORD,JSON.stringify({nonce,ciphertext}),now,now,now,now);
+ if(!changes(changed))fail('Disconnect existing YouTube connections or finish pending authorization before replacing app credentials.',409);
+ return json({configured:true,redirect_uri})
+}
 async function googleToken(e,values){const result=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({...values,client_id:e.GOOGLE_CLIENT_ID,client_secret:e.GOOGLE_CLIENT_SECRET})});
  if(!result.ok)fail('Google authorization failed.',502);return result.json()}
 async function connectGoogle(req,e,user,op){
@@ -590,9 +622,9 @@ async function rendererAgent(req,e,path){
  if(parts[0]==='heartbeat'&&req.method==='POST'){
   const x=await smallJSON(req,4000),allow=x.allow_auto===true;
   await write(e,'INSERT INTO renderer_state VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET seen=excluded.seen,allow_auto=excluded.allow_auto',u.id,clock(),allow?1:0);
-  if(u.role==='owner'){
-   const cap=x.allow_url===true?1:0;
-   await write(e,"INSERT INTO automation_settings VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET payload=json_set(automation_settings.payload,'$.url_capable',?) WHERE COALESCE(json_extract(automation_settings.payload,'$.url_capable'),0)!=?",u.id,JSON.stringify({url_capable:cap}),clock(),cap,cap);
+  {
+   const cap=x.allow_url===true&&u.role==='owner'?1:0,version=Number.isInteger(x.renderer_version)&&x.renderer_version>=0&&x.renderer_version<=1000?x.renderer_version:0;
+   await write(e,"INSERT INTO automation_settings VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET payload=json_set(automation_settings.payload,'$.url_capable',?,'$.renderer_version',?) WHERE COALESCE(json_extract(automation_settings.payload,'$.url_capable'),0)!=? OR COALESCE(json_extract(automation_settings.payload,'$.renderer_version'),0)!=?",u.id,JSON.stringify({url_capable:cap,renderer_version:version}),clock(),cap,version,cap,version);
   }
   if(x.job_id){
    const hash=await activeClaim(e,u,x.job_id,x.claim);
@@ -612,7 +644,7 @@ async function rendererAgent(req,e,path){
   await recoverExpired(e,u);
   let job=await get(e,"SELECT r.* FROM records r JOIN agent_claims a ON a.job=r.id WHERE a.owner=? AND a.hash=? AND a.created>? AND json_extract(r.payload,'$.status')='Rendering'",u.id,hash,clock()-LEASE);
   if(!job){
-   job=await get(e,"SELECT * FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND (COALESCE(json_extract(payload,'$.youtube_url'),'')='' OR ?=1) AND (COALESCE(json_extract(payload,'$.local_source_id'),'')='' OR EXISTS(SELECT 1 FROM local_sources WHERE owner=? AND id=json_extract(records.payload,'$.local_source_id') AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)))) ORDER BY created LIMIT 1",u.id,x.accept_url===true&&u.role==='owner'?1:0,u.id,clock()-300000,clock()-ONLINE);
+   job=await get(e,"SELECT * FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND (COALESCE(json_extract(payload,'$.youtube_url'),'')='' OR ?=1) AND (COALESCE(json_extract(payload,'$.local_source_id'),'')='' OR EXISTS(SELECT 1 FROM local_sources WHERE owner=? AND id=json_extract(records.payload,'$.local_source_id') AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)))) ORDER BY created LIMIT 1",u.id,x.accept_url===true&&u.role==='owner'&&Number.isInteger(x.renderer_version)&&x.renderer_version>=8?1:0,u.id,clock()-300000,clock()-ONLINE);
    if(!job)return json({job:null});
    const r=await e.DB.batch([
     statement(e,"UPDATE records SET payload=json_set(payload,'$.status','Rendering','$.stage','Preparing','$.progress',0,'$.attempts',COALESCE(json_extract(payload,'$.attempts'),0)+1,'$.agent_claim',?),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND NOT EXISTS(SELECT 1 FROM agent_claims WHERE owner=? AND created>?)",hash,clock(),job.id,u.id,u.id,clock()-LEASE),
@@ -670,7 +702,8 @@ async function api(req,e,u,path){
   if(parts[1]==='plan'&&parts[2])return dealPlan(req,e,u,parts[2]);
   if(parts[1]==='import-ledger')return importLedger(req,e,u);
  }
- if(parts[0]==='workspace'&&req.method==='GET')return json(await workspace(e,u));
+ if(parts[0]==='integrations'&&parts[1]==='google')return googleSetup(req,e,u);
+ if(parts[0]==='workspace'&&req.method==='GET')return json(await workspace(await googleEnvironment(e),u));
  if(parts[0]==='production'&&req.method==='GET'){const p=await production(e,u);return json(new URL(req.url).searchParams.get('rev')===p.revision?{unchanged:true,revision:p.revision}:p)}
  if(parts[0]==='automation'){if(req.method==='GET')return json(await automation(e,u));if(req.method==='PUT')return saveAutomation(req,e,u)}
  if(parts[0]==='jobs'&&parts[1]&&req.method==='POST')return jobAction(req,e,u,parts[1],parts[2]);
@@ -680,8 +713,9 @@ async function api(req,e,u,path){
   return json(rows.map(r=>JSON.parse(r.metadata)))
  }
  if(parts[0]==='me'&&req.method==='GET'){
+  e=await googleEnvironment(e);
   const stats=await get(e,'SELECT COALESCE(SUM(size),0) used FROM assets WHERE owner=?',u.id);
-  return json({...u,storage:{used:stats.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK},youtube:googleReady(e)})
+  return json({...u,storage:{used:stats.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK},youtube:googleReady(e),oauth_key_ready:oauthKeyReady(e)})
  }
  if(parts[0]==='local-sources'&&req.method==='GET')return json(await all(e,'SELECT id,name,size,has_srt,seen FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE));
  if(parts[0]==='url-clips'&&req.method==='POST')return queueURL(req,e,u);
@@ -691,6 +725,7 @@ async function api(req,e,u,path){
   if(parts[1]&&['PUT','POST'].includes(req.method)&&await get(e,'SELECT asset FROM render_uploads WHERE asset=? AND owner=?',parts[1],u.id))fail('This upload is managed by the renderer.',409);
   return uploadRoute(req,e,u,parts.slice(1))
  }
+ if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update.cmd"'});
  if(parts[0]==='renderer'){
   if(req.method==='GET')return json(await deviceState(e,u));
   if(req.method==='DELETE'){await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,'DELETE FROM renderer_state WHERE owner=?',u.id),statement(e,'UPDATE agent_claims SET created=0 WHERE owner=?',u.id)]);return json({ok:true})}
@@ -699,12 +734,13 @@ async function api(req,e,u,path){
  if(parts[0]==='publications'&&req.method==='GET')return json((await all(e,"SELECT * FROM records WHERE owner=? AND kind='publication' ORDER BY updated DESC LIMIT 200",u.id)).map(record));
  if(parts[0]==='private-uploads'&&req.method==='GET')return json(await all(e,'SELECT channel,asset,state,video_id,updated FROM private_uploads WHERE owner=? ORDER BY updated DESC LIMIT 200',u.id));
  if(parts[0]==='links'){
+  e=await googleEnvironment(e);
   if(req.method==='GET')return json(await all(e,'SELECT id,provider,channel,title,updated FROM oauth_links WHERE owner=?',u.id));
   if(req.method==='DELETE'&&parts[1]){const l=await get(e,'SELECT * FROM oauth_links WHERE id=? AND owner=?',parts[1],u.id);if(!l)fail('Not found.',404);if(googleReady(e)){const s=await unseal(e,l);const r=await fetch('https://oauth2.googleapis.com/revoke',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({token:s.refresh_token})});if(!r.ok&&r.status!==400)fail('Google revocation failed; retry or revoke in Google account settings.',502)}await write(e,'DELETE FROM oauth_links WHERE id=? AND owner=?',parts[1],u.id);return json({ok:true})}
   if(req.method==='POST'&&parts[2]==='private-upload')return publishPrivate(req,e,u,parts[1]);
   if(req.method==='POST'&&parts[2]==='reviewed-publish')return publishReviewed(req,e,u,parts[1]);
  }
- if(parts[0]==='oauth'&&parts[1]==='google')return connectGoogle(req,e,u,parts[2]);
+ if(parts[0]==='oauth'&&parts[1]==='google')return connectGoogle(req,await googleEnvironment(e),u,parts[2]);
  if(parts[0]==='invites'){
   requireOwner(u);
   if(req.method==='POST'){const x=await smallJSON(req,1000),name=str(x.name,120,true),k=token();await write(e,'INSERT INTO invites VALUES(?,?,?,0,?)',await digest(k),name,clock()+7*DAY,clock());return json({invite:k,expires:clock()+7*DAY},201)}
@@ -739,7 +775,7 @@ export default {async fetch(req,e){
   if((path===P||path===P+'/')&&req.method==='GET')return html(dashboardPage());
   if(path===P+'/styles.css'&&req.method==='GET')return response(css,200,'text/css; charset=utf-8');
   if(path===P+'/app.js'&&req.method==='GET')return response(clientScript,200,'application/javascript; charset=utf-8');
-  if(path===P+'/oauth/google/callback')return await connectGoogle(req,e,user,'callback');
+  if(path===P+'/oauth/google/callback')return await connectGoogle(req,await googleEnvironment(e),user,'callback');
   if(path.startsWith(P+'/api/'))return await api(req,e,user,path.slice((P+'/api/').length));
   return response('Not found',404)
  }catch(err){const status=err.status||500;return json({error:status>=500&&!err.status?'Server error.':err.message},status)}

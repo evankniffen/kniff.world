@@ -231,7 +231,8 @@ test('Owner URL intake canonicalizes video links, deduplicates settings, and pro
  assert.equal((await (await call(e,'renderer',{cookie:a})).json()).allow_url,true);
  assert.equal((await call(e,'agent/heartbeat',{method:'POST',headers,body:{allow_auto:true}})).status,200);
  assert.equal((await (await call(e,'renderer',{cookie:a})).json()).allow_url,false);
- const claimed=await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true}})).json();
+ assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true}})).json()).job,null);
+ const claimed=await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:8}})).json();
  assert.equal(claimed.job.id,j.item.id);assert.equal(claimed.job.retain_audio,'Retain authorized audio');
  const out={job_id:j.item.id,claim:claimed.claim,status:'Local ready',outputs:[],local_count:1,export_folder:j.item.id+'/'+'d'.repeat(20),source_title:'Original educational recording',media:[{title:'Useful moment',description:'An original example.',hashtags:'#Shorts #example',post_caption:'An original example.\n\n#Shorts #example',file:'clip-01.mp4',duration:20}]};
  assert.equal((await call(e,'agent/finish',{method:'POST',headers,body:out})).status,200);
@@ -273,4 +274,40 @@ test('Reviewed publishing: actual visibility, duplicate prevention, uncertain re
   const history=await (await call(e,'publications',{cookie})).json();assert.deepEqual(new Set(history.map(x=>x.status)),new Set(['Uploaded','Needs check']));
   const workspace=await (await call(e,'workspace',{cookie})).json();assert.equal(workspace.publications.length,2);
  }finally{globalThis.fetch=prev}
+});
+test('Windows update is authenticated and old URL renderers cannot claim upgraded jobs',async()=>{
+ const e=env(),[,a]=await signIn(e);
+ assert.equal((await call(e,'renderer-update')).status,404);
+ const d=await call(e,'renderer-update',{cookie:a});
+ assert.equal(d.status,200);assert.match(d.headers.get('content-disposition'),/attachment; filename="SLOP_Update.cmd"/);
+ const payload=await d.text();assert.match(payload,/::SLOP_DATA_BEGIN/);assert.ok(payload.length>10000);
+ const key=(await (await call(e,'renderer',{method:'POST',cookie:a})).json()).key,headers={authorization:'Bearer '+key};
+ await call(e,'agent/heartbeat',{method:'POST',headers,body:{allow_url:true,renderer_version:8}});
+ assert.equal((await (await call(e,'renderer',{cookie:a})).json()).renderer_version,8);
+ await call(e,'automation',{method:'PUT',cookie:a,body:{enabled:false}});
+ assert.equal((await (await call(e,'renderer',{cookie:a})).json()).renderer_version,8);
+ const job=await (await call(e,'url-clips',{method:'POST',cookie:a,body:{url:'https://youtu.be/aBcDEf123_4'}})).json();
+ assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true}})).json()).job,null);
+ assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:8}})).json()).job.id,job.item.id);
+});
+test('Owner OAuth configuration is encrypted, private and uses official redirect',async()=>{
+ const e=env(),[,a]=await signIn(e);const {c:b}=await partner(e,a);
+ e.OAUTH_ENCRYPTION_KEY='d'.repeat(64);
+ const testClient='example-fixture.apps.googleusercontent.com',testSecret='fixture-secret-not-real';
+ const body={client_id:testClient,client_secret:testSecret};
+ assert.equal((await call(e,'integrations/google',{cookie:b})).status,404);
+ assert.equal((await call(e,'integrations/google',{method:'POST',cookie:b,body})).status,404);
+ assert.equal((await call(e,'integrations/google',{method:'POST',cookie:a,origin:'https://wrong.example',body})).status,403);
+ assert.equal((await call(e,'integrations/google',{method:'POST',cookie:a,body:{client_id:'wrong',client_secret:testSecret}})).status,400);
+ const r=await call(e,'integrations/google',{method:'POST',cookie:a,body});assert.equal(r.status,200,await r.clone().text());
+ const raw=e.sql.prepare("SELECT payload FROM records WHERE kind='oauth_app'").get().payload;
+ assert.doesNotMatch(raw,/fixture-secret|example-fixture/);assert.ok(JSON.parse(raw).ciphertext);
+ const status=await (await call(e,'integrations/google',{cookie:a})).json();
+ assert.equal(status.configured,true);assert.equal(status.encryption_ready,true);
+ assert.equal(status.redirect_uri,e.ORIGIN+'/slop/oauth/google/callback');assert.doesNotMatch(JSON.stringify(status),/fixture-secret|example-fixture/);
+ const ws=await (await call(e,'workspace',{cookie:a})).json();assert.equal(ws.me.youtube,true);assert.doesNotMatch(JSON.stringify(ws),/fixture-secret|example-fixture|ciphertext/);
+ assert.equal((await call(e,'records/oauth_app/slop-google-oauth-app',{cookie:a})).status,404);
+ const start=await call(e,'oauth/google/start',{method:'POST',cookie:a});assert.equal(start.status,200);
+ const auth=new URL((await start.json()).url);assert.equal(auth.origin,'https://accounts.google.com');assert.equal(auth.searchParams.get('client_id'),testClient);assert.equal(auth.searchParams.get('redirect_uri'),status.redirect_uri);assert.equal(auth.searchParams.get('code_challenge_method'),'S256');assert.doesNotMatch(auth.href,/fixture-secret/);
+ assert.equal((await call(e,'integrations/google',{method:'POST',cookie:a,body})).status,409);
 });
