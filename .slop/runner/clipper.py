@@ -7,7 +7,7 @@ import highlights, framing, publishing
 
 class TimedCues(list):
     def __init__(self):
-        super().__init__();self.groups=[]
+        super().__init__();self.groups=[];self.audio_gaps=[]
     def append_group(self,words):
         if not words:return
         self.append_spans((w.start,w.end,w.word) for w in words)
@@ -57,6 +57,7 @@ def slice_cues(cues,start,length,relative=False,strict=False):
         result.append((lo-shift,hi-shift,t))
     result.sort(key=lambda c:(c[0],c[1]))
     result.groups.sort(key=lambda g:g[0][0])
+    result.audio_gaps=[(a-shift,b-shift) for a,b in getattr(cues,'audio_gaps',[]) if a>=start and b<=end]
     return result
 
 def worker_threads(limit=6):
@@ -99,6 +100,37 @@ def decode_speech_audio(source,raw,checkpoint=None):
     if not size or size%4 or size>MAX_DECODED_BYTES:raise ValueError('Decoded speech audio is empty, incomplete, or too large.')
     return size//4
 
+def detect_audible_gaps(audio,offset,regions,core_start,core_end):
+    """Conservative evidence of varying audible energy during a word-free gap.
+
+    Measured alongside existing ASR audio (no extra decoding). This is NOT a
+    laughter classifier; room noise, music or effects can still create a hit.
+    Only use as corroboration of a transcript-grounded dialogue/reversal.
+    """
+    import numpy as np
+    merged=[]
+    for a,b,_ in sorted(regions,key=lambda c:(c[0],c[1])):
+        if merged and a<=merged[-1][1]:merged[-1]=(merged[-1][0],max(b,merged[-1][1]))
+        else:merged.append((a,b))
+    def rms_windows(a,b):
+        lo=max(0,round((a-offset)*SPEECH_RATE));hi=min(len(audio),round((b-offset)*SPEECH_RATE));step=1280
+        n=(hi-lo)//step
+        if n<2:return np.array([])
+        x=audio[lo:lo+n*step].reshape(n,step)
+        return np.sqrt(np.mean(x*x,axis=1))
+    out=[]
+    for (a,b),(c,_) in zip(merged,merged[1:]):
+        if not core_start<=b<core_end or not .40<=c-b<=3.6:continue
+        gap=rms_windows(b,c);before=rms_windows(max(a,b-.9),b)
+        if len(gap)<4 or len(before)<2:continue
+        speech=float(np.percentile(before,75));loud=float(np.percentile(gap,80));quiet=float(np.percentile(gap,20))
+        threshold=max(.008,speech*.18)
+        # A sustained constant tone/background or mere silence is not a beat.
+        if loud>=threshold and loud>=max(.006,quiet)*2.1 and np.count_nonzero(gap>=threshold)>=3:
+            out.append((b,c))
+    return out
+
+
 def transcribe(source: Path, model_path: Path, checkpoint=None):
     if not model_path.is_dir():
         raise ValueError("Caption model not installed. Run the updated renderer launcher, then restart the renderer.")
@@ -129,6 +161,7 @@ def transcribe(source: Path, model_path: Path, checkpoint=None):
                 def owned(a,b):
                     midpoint=(a+b)*.5
                     return core/SPEECH_RATE<=midpoint<end/SPEECH_RATE
+                acoustic_regions=[]
                 for seg in segments:
                     if checkpoint:
                         progress=max(core,min(end,int((offset+float(seg.end))*SPEECH_RATE)))
@@ -147,6 +180,7 @@ def transcribe(source: Path, model_path: Path, checkpoint=None):
                             if math.isfinite(a) and math.isfinite(b) and b>a and owned(a,b):
                                 cues.append((max(0.,a),min(total/SPEECH_RATE,b),seg.text.strip()))
                         continue
+                    acoustic_regions.extend(words)
                     group=[]
                     for word in words:
                         a,b,text=word
@@ -156,6 +190,8 @@ def transcribe(source: Path, model_path: Path, checkpoint=None):
                         if text.rstrip().endswith(('.','!','?')):
                             cues.append_spans(group);group=[]
                     if group:cues.append_spans(group)
+                cues.audio_gaps.extend(detect_audible_gaps(audio,offset,acoustic_regions,core/SPEECH_RATE,end/SPEECH_RATE))
+    cues.audio_gaps.sort()
     cues.sort(key=lambda c:(c[0],c[1]))
     cues.groups.sort(key=lambda g:g[0][0])
     return cues
@@ -253,7 +289,7 @@ def _shorts_word_groups(groups,start,end,target):
                 chunk.append(w)
             if chunk:yield chunk
 
-def ass_file(p,cues,start,length,style,hook,disclosure,profile='Universal'):
+def ass_file(p,cues,start,length,style,hook,disclosure,profile='Universal',reveal=False):
     settings=publishing.profile_for(profile)
     native=style=='Native'
     shorts=native and profile=='YouTube Shorts'
@@ -343,7 +379,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         # Keep active-word cards within two safe lines. Exceptional long
         # tokens still appear as ordinary readable block captions.
         if any(measure(w)>caption_width for w in parts) or len(wrap(' '.join(parts),caption_width))>2:
-            blocks(spans[0][0],max(s[1] for s in spans),' '.join(parts))
+            if reveal:
+                for (a,b,_),word in zip(spans,parts):blocks(a,b,word)
+            else:blocks(spans[0][0],max(s[1] for s in spans),' '.join(parts))
             return
         for i,(a,b,_) in enumerate(spans):
             aa=max(start,a);bb=min(end,spans[i+1][0] if i+1<len(spans) else b)
@@ -353,7 +391,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 if not word:continue
                 if width and width+measure(word)+measure(' ')>caption_width:out.append(r'\N');width=0
                 elif width:out.append(' ');width+=measure(' ')
-                if k==i:
+                if reveal and k>i:
+                    # Transparent placeholders hold layout without giving away the next word.
+                    out.append(r'{\alpha&HFF&}'+word+r'{\rCaption}')
+                elif k==i:
                     effect=r'{\c'+accent+(r'\fscx106\fscy106\t(0,110,\fscx100\fscy100)' if native else '')+'}'
                     out.append(effect+word+r'{\rCaption}')
                 else:out.append(word)
@@ -510,7 +551,7 @@ def render(source,target,start,length,cues,job,check=None):
     ass=target.with_suffix('.ass')
     profile=job.get('clip_profile','Universal')
     settings=publishing.profile_for(profile)
-    use=ass_file(ass,cues,start,length,job.get('caption_style','Native'),job.get('hook',''),job.get('disclosure',''),profile)
+    use=ass_file(ass,cues,start,length,job.get('caption_style','Native'),job.get('hook',''),job.get('disclosure',''),profile,reveal=bool(job.get('_comedy_bit')))
     post=_post_filters(job,settings,ass,use)
     if crop=='Adaptive scene':
         if job.get('_source_portrait'):

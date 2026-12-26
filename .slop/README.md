@@ -226,11 +226,11 @@ Posts and YouTube Studio. Receipts report last provider-confirmed visibility,
 upload state and video ID, not a guarantee of public availability or monetization.
 The renderer preserves originals; no paid service is used by these changes.
 
-### Windows renderer update (V14)
+### Windows renderer update (V15)
 
 On Production or Renderer settings, select **Download Windows update**. Close
 the existing renderer window before double-clicking the downloaded
-`SLOP_Update_14.cmd`. The self-contained patch includes the reviewed
+`SLOP_Update_15.cmd`. The self-contained patch includes the reviewed
 Python files and Windows launcher, checks their SHA-256 hashes, verifies Python syntax, acquires the
 existing export-folder lock, backs up prior files, and rolls back if replacing
 a file fails. The standard Downloads extraction path is detected; a folder
@@ -240,7 +240,7 @@ Windows registry PATH and known WinGet FFmpeg package locations, verifies both
 FFmpeg and ffprobe, and offers an interactive WinGet install only if necessary.
 It never modifies system PATH. The launcher starts again and
 prompts for the existing renderer key. There is no remote command-execution
-or remote installation channel. The dashboard identifies version 14 by heartbeat. V14 editorial jobs are not
+or remote installation channel. The dashboard identifies version 15 by heartbeat. V15 editorial jobs are not
 claimed by older renderers; legacy jobs keep their existing version requirements.
 
 The owner can now import Google OAuth Web application client credentials
@@ -359,3 +359,13 @@ These are measured engineering improvements, not a prediction of earnings or
 guarantee of audience retention. Review the candidates before posting. Use
 original or authorized media and comply with platform originality,
 disclosure, copyright and publishing policies.
+
+
+### V15 comedy-first context editor
+
+New Highlights jobs inspect full source turns before general selection. Confirmed
+setup/reversal/response structures take priority over generic Q&A; the editor
+keeps the original delivery and reaction and returns fewer clips if necessary.
+YouTube Shorts now starts at a maximum of 60 seconds rather than 35. Focused
+re-cuts look 25 seconds earlier and 15 seconds later to recover missing context.
+Affiliate and UGC factual editing remains separate. See [V15 validation](COMEDY_V15.md).

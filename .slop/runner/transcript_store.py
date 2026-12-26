@@ -43,6 +43,14 @@ def _decode(payload):
         if (parsed[0][0],max(x[1] for x in parsed),''.join(x[2] for x in parsed).strip()) not in valid:raise ValueError('word group does not match cue')
         result.groups.append(parsed)
     if result.groups!=sorted(result.groups,key=lambda g:g[0][0]):raise ValueError('invalid group order')
+    gaps=payload.get('audio_gaps',[])
+    if not isinstance(gaps,list) or len(gaps)>15000:raise ValueError('invalid acoustic gap list')
+    for pair in gaps:
+        if not isinstance(pair,list) or len(pair)!=2 or not all(isinstance(v,(float,int)) and not isinstance(v,bool) and math.isfinite(v) for v in pair):raise ValueError('invalid acoustic gap')
+        a,b=pair
+        if not 0<=a<b<=86400 or b-a>3.6001:raise ValueError('invalid acoustic gap timing')
+        result.audio_gaps.append((float(a),float(b)))
+    if result.audio_gaps!=sorted(result.audio_gaps):raise ValueError('invalid acoustic gap order')
     return result
 
 class TranscriptStore:
@@ -97,7 +105,7 @@ class TranscriptStore:
         try:
             key=self._key(source_hash,model_path)
             if not key or not cues or len(cues)>15000 or not self._ready():return False
-            payload={'key':key,'created':self.clock(),'cues':list(cues),'groups':getattr(cues,'groups',[])}
+            payload={'key':key,'created':self.clock(),'cues':list(cues),'groups':getattr(cues,'groups',[]),'audio_gaps':getattr(cues,'audio_gaps',[])}
             raw=_json({'payload':payload,'sha256':_sha(_json(payload))})
             if len(raw)>min(ENTRY_LIMIT,self.max_bytes):return False
             # Validate the serialized representation before caching.

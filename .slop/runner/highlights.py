@@ -527,7 +527,7 @@ def _review(c, extra='Low editorial confidence; review manually before posting.'
     return replace(c,score=None,reason=extra,quality_flags=tuple(dict.fromkeys((*c.quality_flags,'review_required'))),
                    hook_text='')
 
-def select(duration, target, count, cues, mode='Highlights', profile='Universal', strategy='Best moments'):
+def select(duration, target, count, cues, mode='Highlights', profile='Universal', strategy='Best moments', *, blocked=()):
     """Return distinct chronologically ordered moments, each <= requested target.
 
     Scored clips cannot begin/end within any source speech interval and require
@@ -543,13 +543,23 @@ def select(duration, target, count, cues, mode='Highlights', profile='Universal'
     except (TypeError,ValueError,OverflowError): return []
     if not math.isfinite(duration) or not math.isfinite(target) or duration<=0 or target<=0 or count<=0: return []
     if strategy not in ('Best moments','More clips'): raise ValueError('Unknown clipping strategy.')
+    # Exclusion ranges supplied by the comedy pass prevent a generic fallback
+    # from returning the middle of a recognized bit. Merge for logarithmic lookup.
+    exclusions=[]
+    for a,b in sorted(blocked):
+        if exclusions and a<=exclusions[-1][1]:exclusions[-1]=(exclusions[-1][0],max(b,exclusions[-1][1]))
+        else:exclusions.append((a,b))
+    exclusion_ends=[b for a,b in exclusions]
+    def excluded(a,b):
+        ix=bisect.bisect_right(exclusion_ends,a+1e-7)
+        return ix<len(exclusions) and exclusions[ix][0]<b-1e-7
     clean=normalize_cues(cues,duration)
     if not clean: return sequential(duration,target,count)
     units=sentences(clean,duration)
     if not units: return []
     speech=_Speech(clean,cues)
     if mode=='Sequential' or target<=8:
-        return _safe_sequential(duration,target,count,units,speech)
+        return [q for q in _safe_sequential(duration,target,count,units,speech) if not excluded(q.start,q.start+q.length)]
 
     features=[_features(s) for s in units]
     stories=[_story_unit(f) for f in features] if profile=='YouTube Shorts' else None
@@ -605,7 +615,7 @@ def select(duration, target, count, cues, mode='Highlights', profile='Universal'
             timing=speech.padded(u.start,final_end,duration,target,prior_end)
             if not timing: continue
             start,end=timing
-            if end-start<min(3.,minimum): continue
+            if end-start<min(3.,minimum) or excluded(start,end): continue
             part=features[i:k+1]
             follow=continuation[k] if continuation is not None else _continuation(units,k)
             story_result=_youtube_story(part,stories[i:k+1]) if stories is not None else None
@@ -690,7 +700,7 @@ def select(duration, target, count, cues, mode='Highlights', profile='Universal'
             start,end=timing
             boundary,flags=speech.confidence(u.start,u.end,u.opening_kind,u.ending_kind)
             if _continuation(units,i): flags.append('continuation_follows')
-            if end-start>=min(3.,target):
+            if end-start>=min(3.,target) and not excluded(start,end):
                 return [_clip(start,end,None,'Entire timed speech region; sentence completion uncertain. Review manually.',
                               '',u.text,boundary,[*flags,'review_required'])]
     return []

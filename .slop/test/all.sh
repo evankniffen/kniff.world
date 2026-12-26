@@ -8,6 +8,8 @@ python test/highlights.py
 python test/narrative.py
 python test/editorial.py
 python test/retention_v14.py
+python test/comedy_v15.py
+python test/comedy_render_v15.py
 python test/source_cache.py
 python test/transcript_store.py
 python test/dynamic_framing.py

@@ -5,8 +5,8 @@ import {youtubeLink} from './url-source.mjs';
 import {checkedOn,programs,opportunities,quoteCampaign,productKit,specSamples} from './earn.mjs';
 import {commissionCents,scenario,totals,promoCopy,parseCSV} from './commerce.mjs';
 const P='/slop', DAY=86400000, CHUNK=512*1024, FILE_LIMIT=16*1024*1024, USER_LIMIT=40*1024*1024, TOTAL_LIMIT=160*1024*1024, LEASE=240000, ONLINE=100000;
-const CLIP_PROFILES=Object.freeze({'Universal':35,'TikTok':25,'Instagram Reels':28,'YouTube Shorts':35,'Facebook Reels':50,'Snapchat Spotlight':35});
-const CLIP_PROFILE_NAMES=Object.keys(CLIP_PROFILES),MODERN_CLIP_VERSION=12,EDITORIAL_CLIP_VERSION=14;
+const CLIP_PROFILES=Object.freeze({'Universal':35,'TikTok':25,'Instagram Reels':28,'YouTube Shorts':60,'Facebook Reels':50,'Snapchat Spotlight':35});
+const CLIP_PROFILE_NAMES=Object.keys(CLIP_PROFILES),MODERN_CLIP_VERSION=12,EDITORIAL_CLIP_VERSION=15;
 const enc=new TextEncoder(), dec=new TextDecoder();
 const uuid=()=>crypto.randomUUID(), clock=()=>Date.now();
 const bytes=(n=32)=>crypto.getRandomValues(new Uint8Array(n));
@@ -279,7 +279,7 @@ async function jobAction(req,e,u,id,action){
  fail('Not found.',404)
 }
 
-const QUALITY_SIGNALS=['hook','payoff','coherence','pacing','boundary'];
+const QUALITY_SIGNALS=['hook','payoff','coherence','pacing','boundary','comedy','context','timing'];
 const SHOT_MODES=['speaker','context','facecam+context','portrait'];
 function processingTiming(x){
  if(!x||typeof x!=='object'||Array.isArray(x))return {};
@@ -301,7 +301,7 @@ function editorialMetadata(m){
   }q.shot_plan=plan;
  }
  if(['Best moments','More clips'].includes(m.clip_strategy))q.clip_strategy=m.clip_strategy;
- if([13,14].includes(m.editorial_version))q.editorial_version=m.editorial_version;
+ if([13,14,15].includes(m.editorial_version))q.editorial_version=m.editorial_version;
  return q
 }
 async function reviewCatalog(e,u){
@@ -1023,7 +1023,7 @@ async function api(req,e,u,path){
   if(parts[1]&&['PUT','POST'].includes(req.method)&&await get(e,'SELECT asset FROM render_uploads WHERE asset=? AND owner=?',parts[1],u.id))fail('This upload is managed by the renderer.',409);
   return uploadRoute(req,e,u,parts.slice(1))
  }
- if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_14.cmd"'});
+ if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_15.cmd"'});
  if(parts[0]==='renderer'){
   if(req.method==='GET')return json(await deviceState(e,u));
   if(req.method==='DELETE'){await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,'DELETE FROM renderer_state WHERE owner=?',u.id),statement(e,'UPDATE agent_claims SET created=0 WHERE owner=?',u.id)]);return json({ok:true})}

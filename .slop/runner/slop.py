@@ -4,7 +4,7 @@ import argparse, csv, hashlib, html, json, math, os, re, shutil, sqlite3, subpro
 from pathlib import Path
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw, ImageFont, ImageOps
-import clipper, highlights, publishing
+import clipper, highlights, publishing, comedy
 
 W,H=1080,1920
 ROOT=Path(__file__).resolve().parent
@@ -303,7 +303,7 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
             clip_rows=[]
             left=float(j.get('trim_start') or 0);right=min(duration,float(j.get('trim_end') or duration))
             if not (0<=left<right<=duration) or right-left<min(3,duration):raise ValueError('Invalid trim window.')
-            update('Selecting clips',30)
+            update('Finding complete stories and comic bits',30)
             # A requested trim window is a search range, not an instruction to
             # hard-cut a word. Exclude speech crossing either edge before
             # constructing a relative timeline; keep the original cue times.
@@ -311,8 +311,10 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
             if right-left<min(3,duration):raise ValueError('Trim window contains no safe complete speech region. Widen the search range.')
             shifted=clipper.slice_cues(cues,left,right-left,relative=True,strict=True)
             if cues and not shifted:raise ValueError('No complete speech inside this search window. Widen the source range.')
-            windows=highlights.select(right-left,length,count,shifted,j.get('selection','Highlights'),profile,strategy=strategy)
-            if not windows:raise ValueError('No complete standalone moment fits this window. Increase target length, widen trim, choose More clips, or use improved timed captions.')
+            # Commercial product/UGC edits retain their existing factual selector.
+            selector=highlights.select if j.get('monetization') in ('affiliate','ugc') or j.get('affiliate_id') or j.get('ugc_id') else comedy.select
+            windows=selector(right-left,min(length,right-left),count,shifted,j.get('selection','Highlights'),profile,strategy=strategy)
+            if not windows:raise ValueError('No complete standalone bit or story fits. Increase the maximum clip length or widen the search range; incomplete punchlines are intentionally skipped.')
             metrics['select']=ms(select_started)
             render_started=time.monotonic()
             for i,choice in enumerate(windows):
@@ -327,17 +329,19 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
                 # within this interval, not adjacent text beyond trim edges.
                 copy_cues=clipper.slice_cues(cues,start,length,strict=True)
                 excerpt=highlights.tidy(' '.join(t for _,_,t in copy_cues))
-                copy=publishing.editorial_copy(excerpt,j['title'],getattr(choice,'title',''),j.get('caption',''),j.get('disclosure',''),j.get('affiliate_url',''),profile)
+                comic='comedy' in choice.signals
+                copy=(publishing.comedy_copy(getattr(choice,'title',''),excerpt,j['title'],j.get('caption',''),j.get('disclosure',''),j.get('affiliate_url',''),profile) if comic else publishing.editorial_copy(excerpt,j['title'],getattr(choice,'title',''),j.get('caption',''),j.get('disclosure',''),j.get('affiliate_url',''),profile))
                 title=copy.pop('title')
                 copy_flags=copy.pop('copy_flags',[])
                 hook=j.get('hook','') or getattr(choice,'hook_text','')
-                render_job={**j,'clip_profile':profile,'hook':hook,'_source_portrait':portrait,'_source_hdr':hdr}
+                render_job={**j,'clip_profile':profile,'hook':hook,'_comedy_bit':comic,'_source_portrait':portrait,'_source_hdr':hdr}
                 burned,framing_reason=clipper.render(src,p,start,length,clip_cues,render_job,lambda:update(stage,progress))
                 notes='{} captions; {}; {}'.format(j.get('caption_style','Native'),framing_reason,'no HDR grade' if hdr else 'restrained profile grade')
+                if comic:notes+='; original joke timing preserved; no early punchline reveal with word-timed captions'
                 if profile=='Snapchat Spotlight' and length<30:notes+='; under 30 s — below Spotlight monetization duration'
                 if profile=='TikTok' and length<60:notes+='; under 1 minute — discovery edit, below Creator Rewards duration'
                 # Explicit hook remains an author-provided overlay; automatic hook is exact source speech.
-                editorial={'editorial_version':14,'clip_profile':profile,'clip_strategy':strategy,'hook':hook,'edit_notes':notes,
+                editorial={'editorial_version':15,'clip_profile':profile,'clip_strategy':strategy,'hook':hook,'edit_notes':notes,
                            'source_start':round(start,3),'source_end':round(start+length,3),
                            'boundary_confidence':getattr(choice,'boundary_confidence',None),
                            'quality_flags':list(dict.fromkeys([*getattr(choice,'quality_flags',()),*copy_flags]))[:8],

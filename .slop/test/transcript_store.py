@@ -6,12 +6,12 @@ from transcript_store import TranscriptStore
 with tempfile.TemporaryDirectory() as d:
     root=pathlib.Path(d);model=root/'model';model.mkdir();(model/'weights.bin').write_bytes(b'fixture')
     scope='a'*64;source='1'*64;other='2'*64;now=[time.time()]
-    c=TimedCues();c.append_spans([(0.2,1.,'First'),(1.,1.9,' sentence.')]);c.append((3.,4.,'Coarse cue.'));c.sort(key=lambda v:(v[0],v[1]))
+    c=TimedCues();c.append_spans([(0.2,1.,'First'),(1.,1.9,' sentence.')]);c.append((3.,4.,'Coarse cue.'));c.sort(key=lambda v:(v[0],v[1]));c.audio_gaps=[(1.9,3.)]
     store=TranscriptStore(root/'cache',scope,clock=lambda:now[0])
     assert store.get(source,model) is None
     assert store.put(source,model,c)
     restarted=TranscriptStore(root/'cache',scope,clock=lambda:now[0])
-    out=restarted.get(source,model);assert list(out)==list(c) and out.groups==c.groups
+    out=restarted.get(source,model);assert list(out)==list(c) and out.groups==c.groups and out.audio_gaps==c.audio_gaps
     assert TranscriptStore(root/'cache','b'*64).get(source,model) is None
     assert restarted.get(other,model) is None
     p=next(store.folder.glob('*.json'));bad=json.loads(p.read_text());bad['payload']['cues'][0][2]='corrupted';p.write_text(json.dumps(bad))

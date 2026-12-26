@@ -135,7 +135,7 @@ class TestHighlights(unittest.TestCase):
    out=d/'out'/ident/result[0]['file']
    self.assertFalse(slop.probe_media(out)[1])
  def test_platform_presets_preserve_source_metadata(self):
-  expected={'Universal':35,'TikTok':25,'Instagram Reels':28,'YouTube Shorts':35,'Facebook Reels':50,'Snapchat Spotlight':35}
+  expected={'Universal':35,'TikTok':25,'Instagram Reels':28,'YouTube Shorts':60,'Facebook Reels':50,'Snapchat Spotlight':35}
   self.assertEqual({k:v['seconds'] for k,v in publishing.PROFILES.items()},expected)
   self.assertEqual(publishing.opener('Why do some teams miss their deadlines?'),'Why do some teams miss their deadlines?')
   self.assertEqual(publishing.opener('And that is where they went.'),'')

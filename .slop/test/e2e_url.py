@@ -33,9 +33,9 @@ with tempfile.TemporaryDirectory() as tmp:
  assert result['status']=='Ready',result
  assert set(result['processing_ms']) >= {'acquire','transcribe','select','render','review_upload','total'},result
  assert result['processing_ms']['transcript_cache_hit'] is False,result
- assert result['clip_profile']=='YouTube Shorts' and result['required_renderer_version']==14
+ assert result['clip_profile']=='YouTube Shorts' and result['required_renderer_version']==15
  assert all(m['clip_profile']=='YouTube Shorts' and m['edit_notes'] for m in result['media']),result
- assert all(m['editorial_version']==14 and m['source_end']>m['source_start'] and m['quality_flags'] and m['shot_plan'] for m in result['media']),result
+ assert all(m['editorial_version']==15 and m['source_end']>m['source_start'] and m['quality_flags'] and m['shot_plan'] for m in result['media']),result
  assert all(m['asset_id'] and m['rendition'] for m in result['media']),result
  assert result['title']=='Original URL fixture'
  assert result['media'] and all(m['description'] and m['hashtags'] and m['post_caption'] for m in result['media']),result

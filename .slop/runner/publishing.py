@@ -11,7 +11,7 @@ PROFILES={
  'Universal':dict(seconds=35,caption='Bold',accent='&H0000E8FF&',size=68,margin=440,width=24,group=4,hook=2.1,saturation=1.045,contrast=1.025,description=300,platform_tag='#Shorts'),
  'TikTok':dict(seconds=25,caption='Bold',accent='&H0046CCFF&',size=72,margin=485,width=22,group=3,hook=1.9,saturation=1.09,contrast=1.045,description=180,platform_tag=''),
  'Instagram Reels':dict(seconds=28,caption='Clean',accent='&H00DDD8FF&',size=62,margin=650,width=25,group=4,hook=2.1,saturation=1.035,contrast=1.025,description=240,platform_tag='#Reels'),
- 'YouTube Shorts':dict(seconds=35,caption='Bold',accent='&H00FFE753&',size=69,margin=430,width=22,group=4,hook=1.8,saturation=1.045,contrast=1.03,description=350,platform_tag='#Shorts'),
+ 'YouTube Shorts':dict(seconds=60,caption='Bold',accent='&H00FFE753&',size=69,margin=430,width=22,group=4,hook=1.8,saturation=1.045,contrast=1.03,description=350,platform_tag='#Shorts'),
  'Facebook Reels':dict(seconds=50,caption='Clean',accent='&H003BF0FF&',size=65,margin=440,width=24,group=5,hook=2.4,saturation=1.025,contrast=1.02,description=360,platform_tag='#Reels'),
  'Snapchat Spotlight':dict(seconds=35,caption='Yellow',accent='&H0000F4FF&',size=74,margin=480,width=21,group=3,hook=1.7,saturation=1.065,contrast=1.035,description=150,platform_tag='#Spotlight'),
 }
@@ -308,3 +308,22 @@ def editorial_copy(transcript,source_title,preferred='',context='',disclosure=''
     hashtags=' '.join(tags)
     post='\n\n'.join(x for x in (tidy(disclosure),desc,affiliate_url,hashtags) if x)
     return dict(title=title,description=desc[:1000],hashtags=hashtags,post_caption=post[:4000],copy_flags=flags)
+
+
+def comedy_copy(setup,transcript,source_title,context='',disclosure='',affiliate_url='',profile='Universal'):
+    """Use only the genuine premise in public copy; never reveal the punchline.
+
+    `setup` is a contiguous source opening chosen by the bit selector, not a
+    fabricated viral headline. Hashtags derive only from the premise.
+    """
+    from highlights import title_for as setup_title
+    premise=tidy(setup)
+    if not premise or premise.rstrip('…').casefold() not in tidy(transcript).casefold():
+        premise='Authorized highlight'
+    title=setup_title(premise) or 'Authorized highlight'
+    desc=premise[:profile_for(profile)['description']]
+    tags=[profile_for(profile)['platform_tag']] if profile_for(profile)['platform_tag'] else []
+    for w in sorted({w for w in words_safe(premise) if len(w)>=4 and w not in ANCHOR_STOP and w.isalnum()})[:2]:
+        tags.append('#'+w)
+    hashtags=' '.join(tags)
+    return {'title':title,'description':desc,'hashtags':hashtags,'post_caption':'\n\n'.join(x for x in (tidy(disclosure),desc,affiliate_url,hashtags) if x)[:4000],'copy_flags':[]}
