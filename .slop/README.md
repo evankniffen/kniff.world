@@ -226,11 +226,11 @@ Posts and YouTube Studio. Receipts report last provider-confirmed visibility,
 upload state and video ID, not a guarantee of public availability or monetization.
 The renderer preserves originals; no paid service is used by these changes.
 
-### Windows renderer update (V10)
+### Windows renderer update (V11)
 
 On Production or Renderer settings, select **Download Windows update**. Close
 the existing renderer window before double-clicking the downloaded
-`SLOP_Update_10.cmd`. The self-contained patch includes the reviewed
+`SLOP_Update_11.cmd`. The self-contained patch includes the reviewed
 Python files and Windows launcher, checks their SHA-256 hashes, verifies Python syntax, acquires the
 existing export-folder lock, backs up prior files, and rolls back if replacing
 a file fails. The standard Downloads extraction path is detected; a folder
@@ -240,7 +240,7 @@ Windows registry PATH and known WinGet FFmpeg package locations, verifies both
 FFmpeg and ffprobe, and offers an interactive WinGet install only if necessary.
 It never modifies system PATH. The launcher starts again and
 prompts for the existing renderer key. There is no remote command-execution
-or remote installation channel. The dashboard identifies version 10 by
+or remote installation channel. The dashboard identifies version 11 by
 heartbeat; URL jobs wait for version 8 instead of being claimed by older
 URL renderers. Ordinary file rendering remains compatible.
 
@@ -275,3 +275,15 @@ the local master; its completed job remains available for restoration. The
 40 MiB workspace / 16 MiB per-file cloud limits continue to apply (local exports
 are not subject to those cloud limits). Existing V8+ URL renderers can still
 accept normal URL jobs; review-only restoration requires V10.
+
+
+### V11 speech decoder compatibility
+
+The live renderer reported the PyAV 19 `metadata_errors` compatibility error
+from older Faster Whisper releases. The new speech engine uses verified local
+FFmpeg to decode mono 16 kHz float waveforms and passes bounded overlapping
+arrays directly to the installed speech model, skipping the incompatible file
+decoder. Word ownership by absolute midpoint avoids duplicates across chunks.
+No package downgrade, remote model API, or extra service is required. Retrying
+a job with the known error waits for a V11 renderer instead of being reclaimed
+by the old version.

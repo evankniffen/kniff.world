@@ -47,7 +47,7 @@ def asset(base,p):
     if not a.is_file(): raise ValueError(f"Missing asset: {a}")
     return a
 def digest(j,base,verified_source=None):
-    version='slop-v10' if j['format']=='clip' else 'slop-v6'
+    version='slop-v11' if j['format']=='clip' else 'slop-v6'
     h=hashlib.sha256(((version+('-local:' if verified_source else ':'))+json.dumps(j,sort_keys=True,ensure_ascii=False)).encode())
     paths=[]
     if j['format']=='clip':
@@ -153,10 +153,9 @@ def fetch_media(url,target,rights_evidence,max_mb):
 def local_transcribe(source,model_path,output):
     if output.exists():raise ValueError("Refusing to overwrite transcript")
     if not model_path.is_dir():raise ValueError("Supply an existing local faster-whisper model directory.")
-    from faster_whisper import WhisperModel
-    model=WhisperModel(str(model_path),device='cpu',compute_type='int8',local_files_only=True)
-    segments,_=model.transcribe(str(source),vad_filter=True)
-    output.parent.mkdir(parents=True,exist_ok=True);write_srt(output,[(x.start,x.end,x.text.strip()) for x in segments])
+    import clipper
+    cues=clipper.transcribe(source,model_path)
+    output.parent.mkdir(parents=True,exist_ok=True);write_srt(output,cues)
     print(f"Wrote {output}")
 def probe_media(path):
     meta=json.loads(run(['ffprobe','-v','error','-show_streams','-show_format','-of','json',path]).stdout)

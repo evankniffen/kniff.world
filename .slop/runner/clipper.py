@@ -63,26 +63,95 @@ def speech_model(model_path: str):
     from faster_whisper import WhisperModel
     return WhisperModel(model_path,device='cpu',compute_type='int8',local_files_only=True,cpu_threads=max(1,min(4,os.cpu_count() or 2)),num_workers=1)
 
+# Decode the audio with the FFmpeg installation we have already verified.
+# This avoids relying on the PyAV av.open API, which removed metadata_errors
+# in v19 and breaks older faster-whisper releases on fresh installations.
+SPEECH_RATE=16000
+SPEECH_CHUNK_SECONDS=600
+SPEECH_OVERLAP_SECONDS=2
+MAX_DECODED_BYTES=2*1024**3
+
+def decode_speech_audio(source,raw,checkpoint=None):
+    args=['ffmpeg','-nostdin','-v','error','-y','-i',str(source),
+          '-map','0:a:0','-vn','-sn','-dn','-af','aresample=16000:async=1:first_pts=0',
+          '-ac','1','-ar',str(SPEECH_RATE),'-c:a','pcm_f32le','-f','f32le',str(raw)]
+    child=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    started=time.monotonic()
+    try:
+        while child.poll() is None:
+            if checkpoint:checkpoint('Preparing audio for speech recognition',5)
+            if time.monotonic()-started>900:raise ValueError('Audio preparation timed out. Use a shorter source or supply timed captions.')
+            if raw.exists() and raw.stat().st_size>MAX_DECODED_BYTES:raise ValueError('Decoded speech exceeds the 2 GB local audio limit. Split the source or supply timed captions.')
+            time.sleep(.2)
+        if child.returncode:raise ValueError('FFmpeg could not decode the source audio. Try the original file or provide timed captions.')
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:child.wait(timeout=5)
+            except subprocess.TimeoutExpired:child.kill();child.wait()
+    size=raw.stat().st_size if raw.is_file() else 0
+    if not size or size%4 or size>MAX_DECODED_BYTES:raise ValueError('Decoded speech audio is empty, incomplete, or too large.')
+    return size//4
+
 def transcribe(source: Path, model_path: Path, checkpoint=None):
     if not model_path.is_dir():
-        raise ValueError("Caption model not installed. Run python setup_model.py once, then restart the renderer.")
-    model=speech_model(str(model_path.resolve()))
-    segments,info=model.transcribe(str(source),vad_filter=True,word_timestamps=True,beam_size=3,condition_on_previous_text=False)
+        raise ValueError("Caption model not installed. Run the updated renderer launcher, then restart the renderer.")
+    import numpy as np
     cues=TimedCues()
-    for seg in segments:
-        if checkpoint:checkpoint('Transcribing speech',5+min(25,int(25*seg.end/max(1,float(getattr(info,'duration',0) or 0)))))
-        words=[w for w in (seg.words or []) if w.start is not None and w.end is not None and w.word.strip()]
-        if not words:
-            if seg.text.strip():cues.append((seg.start,seg.end,seg.text.strip()))
-            continue
-        group=[]
-        for word in words:
-            if group and (len(group)>=5 or len(''.join(w.word for w in group)+word.word)>43 or word.start-group[-1].end>.6 or word.end-group[0].start>2.6):
-                cues.append_group(group);group=[]
-            group.append(word)
-            if word.word.rstrip().endswith(('.','!','?')):
-                cues.append_group(group);group=[]
-        if group:cues.append_group(group)
+    # Only a bounded waveform is resident at a time, even on long podcasts.
+    # The original source is unchanged. Each chunk overlaps its neighbors
+    # for context; ownership by word midpoint prevents duplicate captions.
+    with tempfile.TemporaryDirectory(prefix='slop-speech-') as temp:
+        raw=Path(temp)/'speech.f32'
+        total=decode_speech_audio(source,raw,checkpoint)
+        model=speech_model(str(model_path.resolve()))
+        chunk=max(1,int(SPEECH_CHUNK_SECONDS*SPEECH_RATE))
+        overlap=max(0,int(SPEECH_OVERLAP_SECONDS*SPEECH_RATE))
+        with raw.open('rb') as f:
+            for core in range(0,total,chunk):
+                end=min(total,core+chunk)
+                left=max(0,core-overlap);right=min(total,end+overlap)
+                f.seek(left*4)
+                audio=np.fromfile(f,dtype='<f4',count=right-left)
+                if audio.size!=right-left:raise ValueError('Decoded audio ended unexpectedly.')
+                if not np.isfinite(audio).all():raise ValueError('Decoded audio contains invalid samples.')
+                offset=left/SPEECH_RATE
+                if checkpoint:checkpoint('Transcribing speech',5+min(25,int(25*core/total)))
+                # Passing the actual 16 kHz mono waveform skips the incompatible
+                # PyAV decode_audio(path) entirely.
+                segments,info=model.transcribe(audio,vad_filter=True,word_timestamps=True,beam_size=3,condition_on_previous_text=False)
+                def owned(a,b):
+                    midpoint=(a+b)*.5
+                    return core/SPEECH_RATE<=midpoint<end/SPEECH_RATE
+                for seg in segments:
+                    if checkpoint:
+                        progress=max(core,min(end,int((offset+float(seg.end))*SPEECH_RATE)))
+                        checkpoint('Transcribing speech',5+min(25,int(25*progress/total)))
+                    words=[]
+                    for w in seg.words or []:
+                        if w.start is None or w.end is None or not w.word.strip():continue
+                        a,b=offset+float(w.start),offset+float(w.end)
+                        if math.isfinite(a) and math.isfinite(b) and b>a and owned(a,b):
+                            words.append((max(0.,a),min(total/SPEECH_RATE,b),w.word))
+                    if not words:
+                        # Never emit a duplicate coarse block when words existed
+                        # but belonged to the neighboring chunk.
+                        if not seg.words and seg.text.strip():
+                            a,b=offset+float(seg.start),offset+float(seg.end)
+                            if math.isfinite(a) and math.isfinite(b) and b>a and owned(a,b):
+                                cues.append((max(0.,a),min(total/SPEECH_RATE,b),seg.text.strip()))
+                        continue
+                    group=[]
+                    for word in words:
+                        a,b,text=word
+                        if group and (len(group)>=5 or len(''.join(w[2] for w in group)+text)>43 or a-group[-1][1]>.6 or b-group[0][0]>2.6):
+                            cues.append_spans(group);group=[]
+                        group.append(word)
+                        if text.rstrip().endswith(('.','!','?')):
+                            cues.append_spans(group);group=[]
+                    if group:cues.append_spans(group)
+    cues.sort(key=lambda c:(c[0],c[1]))
+    cues.groups.sort(key=lambda g:g[0][0])
     return cues
 
 def windows(duration,length,count,cues,mode):

@@ -224,11 +224,11 @@ async function jobAction(req,e,u,id,action){
    if(!changes(r[0]))fail('Job changed; refresh and try again.',409);return json({ok:true,review_only:true});
   }
   if(!j.youtube_url)fail('Select a local export or failed URL import.',409);
-  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage','Waiting for renderer','$.progress',0,'$.attempts',0,'$.failure','','$.export_mode','Cloud and local'),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
+  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN 'Waiting for renderer v11+ (audio compatibility)' ELSE 'Waiting for renderer' END,'$.required_renderer_version',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN 11 ELSE COALESCE(json_extract(payload,'$.required_renderer_version'),0) END,'$.progress',0,'$.attempts',0,'$.failure','','$.export_mode','Cloud and local'),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
   if(!changes(r))fail('Job cannot be retried in its current state.',409);return json({ok:true});
  }
  if(action==='retry'){
-  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage','Waiting','$.progress',0,'$.attempts',0,'$.failure',''),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
+  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN 'Waiting for renderer v11+ (audio compatibility)' ELSE 'Waiting' END,'$.required_renderer_version',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN 11 ELSE COALESCE(json_extract(payload,'$.required_renderer_version'),0) END,'$.progress',0,'$.attempts',0,'$.failure',''),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
   if(!changes(r))fail('Job cannot be retried in its current state.',409);return json({ok:true})
  }
  fail('Not found.',404)
@@ -691,7 +691,7 @@ async function rendererAgent(req,e,path){
   await recoverExpired(e,u);
   let job=await get(e,"SELECT r.* FROM records r JOIN agent_claims a ON a.job=r.id WHERE a.owner=? AND a.hash=? AND a.created>? AND json_extract(r.payload,'$.status')='Rendering'",u.id,hash,clock()-LEASE);
   if(!job){
-   job=await get(e,"SELECT * FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND ((json_extract(payload,'$.review_retry')=1 AND ?=1) OR (COALESCE(json_extract(payload,'$.review_retry'),0)=0 AND (COALESCE(json_extract(payload,'$.youtube_url'),'')='' OR ?=1) AND (COALESCE(json_extract(payload,'$.local_source_id'),'')='' OR EXISTS(SELECT 1 FROM local_sources WHERE owner=? AND id=json_extract(records.payload,'$.local_source_id') AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)))))) ORDER BY created LIMIT 1",u.id,Number.isInteger(x.renderer_version)&&x.renderer_version>=10?1:0,x.accept_url===true&&u.role==='owner'&&Number.isInteger(x.renderer_version)&&x.renderer_version>=8?1:0,u.id,clock()-300000,clock()-ONLINE);
+   job=await get(e,"SELECT * FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND COALESCE(json_extract(payload,'$.required_renderer_version'),0)<=? AND ((json_extract(payload,'$.review_retry')=1 AND ?=1) OR (COALESCE(json_extract(payload,'$.review_retry'),0)=0 AND (COALESCE(json_extract(payload,'$.youtube_url'),'')='' OR ?=1) AND (COALESCE(json_extract(payload,'$.local_source_id'),'')='' OR EXISTS(SELECT 1 FROM local_sources WHERE owner=? AND id=json_extract(records.payload,'$.local_source_id') AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)))))) ORDER BY created LIMIT 1",u.id,Number.isInteger(x.renderer_version)&&x.renderer_version>=0?x.renderer_version:0,Number.isInteger(x.renderer_version)&&x.renderer_version>=10?1:0,x.accept_url===true&&u.role==='owner'&&Number.isInteger(x.renderer_version)&&x.renderer_version>=8?1:0,u.id,clock()-300000,clock()-ONLINE);
    if(!job)return json({job:null});
    const r=await e.DB.batch([
     statement(e,"UPDATE records SET payload=json_set(payload,'$.status','Rendering','$.stage','Preparing','$.progress',0,'$.attempts',COALESCE(json_extract(payload,'$.attempts'),0)+1,'$.agent_claim',?),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND NOT EXISTS(SELECT 1 FROM agent_claims WHERE owner=? AND created>?)",hash,clock(),job.id,u.id,u.id,clock()-LEASE),
@@ -795,7 +795,7 @@ async function api(req,e,u,path){
   if(parts[1]&&['PUT','POST'].includes(req.method)&&await get(e,'SELECT asset FROM render_uploads WHERE asset=? AND owner=?',parts[1],u.id))fail('This upload is managed by the renderer.',409);
   return uploadRoute(req,e,u,parts.slice(1))
  }
- if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_10.cmd"'});
+ if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_11.cmd"'});
  if(parts[0]==='renderer'){
   if(req.method==='GET')return json(await deviceState(e,u));
   if(req.method==='DELETE'){await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,'DELETE FROM renderer_state WHERE owner=?',u.id),statement(e,'UPDATE agent_claims SET created=0 WHERE owner=?',u.id)]);return json({ok:true})}

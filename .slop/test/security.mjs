@@ -290,7 +290,7 @@ test('Windows update is authenticated and old URL renderers cannot claim upgrade
  const e=env(),[,a]=await signIn(e);
  assert.equal((await call(e,'renderer-update')).status,404);
  const d=await call(e,'renderer-update',{cookie:a});
- assert.equal(d.status,200);assert.match(d.headers.get('content-disposition'),/attachment; filename="SLOP_Update_10.cmd"/);
+ assert.equal(d.status,200);assert.match(d.headers.get('content-disposition'),/attachment; filename="SLOP_Update_11.cmd"/);
  const payload=await d.text();assert.match(payload,/::SLOP_DATA_BEGIN/);assert.ok(payload.length>10000);
  const key=(await (await call(e,'renderer',{method:'POST',cookie:a})).json()).key,headers={authorization:'Bearer '+key};
  await call(e,'agent/heartbeat',{method:'POST',headers,body:{allow_url:true,renderer_version:8}});
@@ -367,4 +367,18 @@ test('Review catalog is private, quota-aware, and restores verified local output
  assert.equal((await call(e,'jobs/'+j.id+'/retry-review',{method:'POST',cookie:a})).status,200);
  assert.equal((await call(e,'jobs/'+j.id+'/cancel',{method:'POST',cookie:a})).status,200);
  assert.equal((await (await call(e,'records/job/'+j.id,{cookie:a})).json()).status,'Local ready');
+});
+
+
+test('Known PyAV audio incompatibility retries wait for the fixed renderer',async()=>{
+ const e=env(),[,a]=await signIn(e);
+ const headers={authorization:'Bearer '+(await (await call(e,'renderer',{method:'POST',cookie:a})).json()).key};
+ const j=(await (await call(e,'url-clips',{method:'POST',cookie:a,body:{url:'https://youtu.be/aBcDEf123_4'}})).json()).item;
+ const claim=await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:9}})).json();
+ assert.equal(claim.job.id,j.id);
+ assert.equal((await call(e,'agent/finish',{method:'POST',headers,body:{job_id:j.id,claim:claim.claim,status:'Failed',outputs:[],failure:"open() got an unexpected keyword argument 'metadata_errors'"}})).status,200);
+ assert.equal((await call(e,'jobs/'+j.id+'/retry-review',{method:'POST',cookie:a})).status,200);
+ const waiting=await (await call(e,'records/job/'+j.id,{cookie:a})).json();assert.equal(waiting.required_renderer_version,11);assert.match(waiting.stage,/v11/);
+ for(const version of [8,9,10])assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:version}})).json()).job,null);
+ assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:11}})).json()).job.id,j.id);
 });

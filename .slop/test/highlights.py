@@ -96,6 +96,28 @@ class TestHighlights(unittest.TestCase):
    events=[line.rsplit(',,',1)[1] for line in f.read_text().splitlines() if line.startswith('Dialogue:')]
    self.assertTrue(all(x.count(r'\N')<=1 for x in events))
    self.assertIn('visible.',events[-1])
+ def test_ffmpeg_waveform_avoids_pyav_19_decoder_regression(self):
+  import numpy as np
+  with tempfile.TemporaryDirectory() as d:
+   d=pathlib.Path(d);src=d/'authorized-fixture.wav';model=d/'model';model.mkdir()
+   subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','anoisesrc=r=44100:d=5:a=0.03','-ac','2',src],check=True)
+   calls=[]
+   class FixtureModel:
+    def transcribe(self,audio,**kwargs):
+     # Reproduce the incompatible path-decoder failure from the live job.
+     if isinstance(audio,(str,pathlib.Path)):raise TypeError("open() got an unexpected keyword argument 'metadata_errors'")
+     selftest.assertIsInstance(audio,np.ndarray);selftest.assertEqual(audio.dtype,np.float32)
+     selftest.assertTrue(np.isfinite(audio).all());selftest.assertGreater(float(np.max(np.abs(audio))),0)
+     calls.append(len(audio))
+     word=SimpleNamespace(start=.5,end=.9,word=' Example.')
+     return [SimpleNamespace(start=.5,end=.9,text=' Example.',words=[word])],SimpleNamespace(duration=len(audio)/16000)
+   selftest=self
+   with patch.object(clipper,'speech_model',return_value=FixtureModel()),patch.object(clipper,'SPEECH_CHUNK_SECONDS',2),patch.object(clipper,'SPEECH_OVERLAP_SECONDS',.25):
+    cues=clipper.transcribe(src,model)
+   self.assertEqual(len(calls),3)
+   self.assertLessEqual(max(calls),40000)
+   self.assertEqual([round(c[0],2) for c in cues],[.5,2.25,4.25])
+   self.assertTrue(all(c[2]=='Example.' for c in cues))
  def test_silent_source_no_speech_model_requirement(self):
   with tempfile.TemporaryDirectory() as d:
    d=pathlib.Path(d)
