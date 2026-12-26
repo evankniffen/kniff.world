@@ -25,6 +25,7 @@ try{
  runInThisContext(clientScript);await new Promise(setImmediate);
  assert.match(el.innerHTML,/Renderer online/);assert.match(el.innerHTML,/Encoding clip 1\/2/);assert.match(el.innerHTML,/51%/);assert.match(el.innerHTML,/&lt;script&gt;footage/);assert.doesNotMatch(el.innerHTML,/<script>footage/);
  const click=async(action,id,kind)=>handlers.click({target:{closest:()=>({dataset:{action,id,kind},disabled:false})}});
+ await click('url-clips');assert.match(mc.innerHTML,/Clip a YouTube link/);assert.match(mc.innerHTML,/name="url"/);assert.match(mc.innerHTML,/Generate clips/);modal.close();
  await click('automation');assert.match(mc.innerHTML,/Automatic inbox clipping/);assert.match(mc.innerHTML,/Owned/);assert.match(mc.innerHTML,/name="audio_authorized"/);modal.close();
  await click('batch','all-local');assert.match(mc.innerHTML,/Select first 12/);assert.match(mc.innerHTML,/name="source"[^>]+checked/);modal.close();
  await click('job-outputs','b'.repeat(64));assert.match(mc.innerHTML,/safe\/path/);modal.close();

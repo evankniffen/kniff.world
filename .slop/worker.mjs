@@ -1,5 +1,6 @@
 import {loginPage, dashboardPage, css} from './ui.mjs';
 import {clientScript} from './client-bundle.mjs';
+import {youtubeLink} from './url-source.mjs';
 import {commissionCents,scenario,totals,promoCopy,parseCSV} from './commerce.mjs';
 const P='/slop', DAY=86400000, CHUNK=512*1024, FILE_LIMIT=16*1024*1024, USER_LIMIT=40*1024*1024, TOTAL_LIMIT=160*1024*1024, LEASE=240000, ONLINE=100000;
 const enc=new TextEncoder(), dec=new TextDecoder();
@@ -39,7 +40,7 @@ const kinds={
  job:{label:'title',fields:{title:[160,1],format:['enum','carousel','promo','clip'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],product_asset_id:['asset'],creative_angle:[100],affiliate_url:['url'],product_tag:[160],source_id:['asset'],local_source_id:['local'],rights:[2000,1],brief:[6000,1],slides:[6000],clip_seconds:['number',3,180],trim_start:['number',0,86400],trim_end:['number',0,86400],max_clips:['number',1,20],caption_mode:['enum','Off','Auto speech','Provided SRT'],subtitle_text:[10000],crop:['enum','Fit with blur','Fill center','Fit','Smart reframe'],caption_style:['enum','Bold','Clean','Yellow'],selection:['enum','Highlights','Sequential'],hook:[130],export_mode:['enum','Cloud and local','Local only'],retain_audio:['enum','Mute','Retain authorized audio'],status:['enum','Queued','Rendering','Ready','Local ready','Failed'],monetization:['enum','none','paid_campaign','affiliate'],offer_id:[300],disclosure:[300]}},
  ledger:{label:'name',fields:{name:[160,1],campaign_id:['ref','campaign'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],post_id:['ref','post'],direction:['enum','Income','Expense','Refund'],network:[120],transaction_id:[200],amount_cents:['number',0,100000000],status:['enum','Pending','Settled','Reversed'],date:[50,1],reference:[500],notes:[1500]}}
 };
-async function normalize(e,user,kind,input,refCache=null){
+async function normalize(e,user,kind,input,refCache=null,allowURL=false){
  const spec=kinds[kind];if(!spec||!input||typeof input!=='object'||Array.isArray(input))fail('Invalid record.');
  const data={};for(const [name,rule] of Object.entries(spec.fields)){
   const x=input[name]??(rule[0]==='number'?Math.max(0,rule[1]):rule[0]==='enum'?rule[1]:'');
@@ -102,7 +103,11 @@ async function normalize(e,user,kind,input,refCache=null){
  if(kind==='post'&&['Published','Submitted','Approved'].includes(data.status)&&!data.published_url)fail('A public post URL is required for this status.');
  if(kind==='job'&&data.monetization!=='none'&&(!data.offer_id||!data.disclosure))fail('Commercial jobs need an offer and a disclosure.');
  if(kind==='job'&&data.format==='clip'){
-  if(Boolean(data.source_id)===Boolean(data.local_source_id))fail('Select exactly one authorized source file.');
+  if(allowURL){
+   requireOwner(user);let source;try{source=youtubeLink(input.youtube_url)}catch(e){fail(e.message)}
+   data.youtube_url=source.url;
+  }
+  if([data.source_id,data.local_source_id,data.youtube_url].filter(Boolean).length!==1)fail('Select exactly one authorized source.');
   if(data.source_id&&!await get(e,"SELECT id FROM assets WHERE id=? AND owner=? AND mime LIKE 'video/%'",data.source_id,user.id))fail('Source must be video.');
   if(data.trim_end&&data.trim_end<=data.trim_start)fail('Trim end must exceed trim start.');
   if(data.caption_mode==='Provided SRT'&&!data.subtitle_text&&!data.local_source_id)fail('Paste the SRT subtitle file.');
@@ -158,9 +163,9 @@ async function auth(req,e){
 function requireOwner(user){if(user.role!=='owner')fail('Not found.',404)}
 function publicAsset(a){return {id:a.id,name:a.name,mime:a.mime,size:a.size,rights:a.rights,state:a.state,created:a.created}}
 function record(r){const {agent_claim,agent_receipt,agent_finish_hash,...p}=JSON.parse(r.payload);return {id:r.id,kind:r.kind,...p,created:r.created,updated:r.updated}}
-function jobSummary(r){const j=record(r);return {id:j.id,kind:j.kind,title:j.title,format:j.format,status:j.status,created:j.created,updated:j.updated,stage:j.stage||'',progress:j.progress||0,attempts:j.attempts||0,local_count:j.local_count||0,output_count:j.output_count??(j.outputs||[]).length,media_count:j.media_count??(j.media||[]).length,export_folder:j.export_folder||'',failure:(j.failure||'').slice(0,300),offer_id:j.offer_id||'',product_id:j.product_id||'',affiliate_id:j.affiliate_id||'',ugc_id:j.ugc_id||''}}
+function jobSummary(r){const j=record(r);return {id:j.id,kind:j.kind,title:j.title,format:j.format,youtube_url:j.youtube_url||'',status:j.status,created:j.created,updated:j.updated,stage:j.stage||'',progress:j.progress||0,attempts:j.attempts||0,local_count:j.local_count||0,output_count:j.output_count??(j.outputs||[]).length,media_count:j.media_count??(j.media||[]).length,export_folder:j.export_folder||'',failure:(j.failure||'').slice(0,300),offer_id:j.offer_id||'',product_id:j.product_id||'',affiliate_id:j.affiliate_id||'',ugc_id:j.ugc_id||''}}
 const defaults={enabled:false,rights:'',brief:'',clip_seconds:35,max_clips:5,caption_mode:'Auto speech',crop:'Fit with blur',caption_style:'Bold',selection:'Highlights',retain_audio:'Mute',export_mode:'Local only'};
-async function automation(e,u){const r=await get(e,'SELECT payload FROM automation_settings WHERE owner=?',u.id);return r?{...defaults,...JSON.parse(r.payload)}:{...defaults}}
+async function automation(e,u){const r=await get(e,'SELECT payload FROM automation_settings WHERE owner=?',u.id);const saved=r?JSON.parse(r.payload):{};const {url_capable,...preset}=saved;return {...defaults,...preset}}
 async function saveAutomation(req,e,u){
  const x=await smallJSON(req,10000);if(typeof x.enabled!=='boolean')fail('Invalid automation setting.');
  const settings={enabled:x.enabled};
@@ -172,10 +177,10 @@ async function saveAutomation(req,e,u){
  }
  if(settings.caption_mode==='Provided SRT')fail('Use Auto speech (matching SRT takes precedence) or Off.');
  if(settings.retain_audio==='Retain authorized audio'&&x.enabled&&x.audio_authorized!==true)fail('Confirm audio rights.');
- await write(e,'INSERT INTO automation_settings VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET payload=excluded.payload,updated=excluded.updated',u.id,JSON.stringify(settings),clock());
+ await write(e,"INSERT INTO automation_settings VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET payload=json_set(excluded.payload,'$.url_capable',COALESCE(json_extract(automation_settings.payload,'$.url_capable'),0)),updated=excluded.updated",u.id,JSON.stringify(settings),clock());
  return json(settings);
 }
-async function deviceState(e,u){const [d,key]=await Promise.all([get(e,'SELECT seen,allow_auto FROM renderer_state WHERE owner=?',u.id),get(e,'SELECT hash FROM agent_keys WHERE owner=?',u.id)]);return {connected:!!key,online:!!key&&!!d&&d.seen>clock()-ONLINE,seen:d?.seen||0,allow_auto:!!key&&!!d?.allow_auto}}
+async function deviceState(e,u){const [d,key]=await Promise.all([get(e,"SELECT r.seen,r.allow_auto,COALESCE(json_extract(a.payload,'$.url_capable'),0) AS url_capable FROM renderer_state r LEFT JOIN automation_settings a ON a.owner=r.owner WHERE r.owner=?",u.id),get(e,'SELECT hash FROM agent_keys WHERE owner=?',u.id)]);return {connected:!!key,online:!!key&&!!d&&d.seen>clock()-ONLINE,seen:d?.seen||0,allow_auto:!!key&&!!d?.allow_auto,allow_url:!!key&&!!d&&d.seen>clock()-ONLINE&&!!d.url_capable&&u.role==='owner'}}
 async function recoverExpired(e,u){
  const cutoff=clock()-LEASE;
  const stale=await get(e,"SELECT id FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Rendering' AND NOT EXISTS(SELECT 1 FROM agent_claims WHERE job=records.id AND owner=? AND created>?) LIMIT 1",u.id,u.id,cutoff);
@@ -187,7 +192,7 @@ async function recoverExpired(e,u){
 }
 async function production(e,u,recover=true){
  if(recover)await recoverExpired(e,u);
- const [jobs,local,device,preset]=await Promise.all([all(e,`SELECT id,kind,created,updated,json_object('title',json_extract(payload,'$.title'),'format',json_extract(payload,'$.format'),'status',json_extract(payload,'$.status'),'stage',json_extract(payload,'$.stage'),'progress',json_extract(payload,'$.progress'),'attempts',json_extract(payload,'$.attempts'),'local_count',json_extract(payload,'$.local_count'),'output_count',COALESCE(json_array_length(payload,'$.outputs'),0),'media_count',COALESCE(json_array_length(payload,'$.media'),0),'export_folder',json_extract(payload,'$.export_folder'),'offer_id',json_extract(payload,'$.offer_id'),'product_id',json_extract(payload,'$.product_id'),'affiliate_id',json_extract(payload,'$.affiliate_id'),'ugc_id',json_extract(payload,'$.ugc_id'),'failure',substr(json_extract(payload,'$.failure'),1,300)) AS payload FROM records WHERE owner=? AND kind='job' ORDER BY created DESC LIMIT 1000`,u.id),all(e,'SELECT id,name,size,has_srt FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE),deviceState(e,u),automation(e,u)]);
+ const [jobs,local,device,preset]=await Promise.all([all(e,`SELECT id,kind,created,updated,json_object('title',json_extract(payload,'$.title'),'format',json_extract(payload,'$.format'),'youtube_url',json_extract(payload,'$.youtube_url'),'status',json_extract(payload,'$.status'),'stage',json_extract(payload,'$.stage'),'progress',json_extract(payload,'$.progress'),'attempts',json_extract(payload,'$.attempts'),'local_count',json_extract(payload,'$.local_count'),'output_count',COALESCE(json_array_length(payload,'$.outputs'),0),'media_count',COALESCE(json_array_length(payload,'$.media'),0),'export_folder',json_extract(payload,'$.export_folder'),'offer_id',json_extract(payload,'$.offer_id'),'product_id',json_extract(payload,'$.product_id'),'affiliate_id',json_extract(payload,'$.affiliate_id'),'ugc_id',json_extract(payload,'$.ugc_id'),'failure',substr(json_extract(payload,'$.failure'),1,300)) AS payload FROM records WHERE owner=? AND kind='job' ORDER BY created DESC LIMIT 1000`,u.id),all(e,'SELECT id,name,size,has_srt FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE),deviceState(e,u),automation(e,u)]);
  const result={job:jobs.map(jobSummary),local,device:{...device,seen:0},preset};return {...result,revision:await digest(JSON.stringify(result))};
 }
 async function workspace(e,u){
@@ -339,6 +344,21 @@ async function recordsRoute(req,e,user,kind,id){
  }
  if(id&&req.method==='PUT'){if(['product','affiliate'].includes(kind)){const prior=await ownedRecord(e,user,kind,id);data.catalog_key=prior.catalog_key||''}if(kind==='ledger'){const prior=await ownedRecord(e,user,'ledger',id);if(data.network.toLowerCase()!==(prior.network||'').toLowerCase()||data.transaction_id!==(prior.transaction_id||''))fail('Network and transaction ID are immutable. Delete/reimport only if correcting an ID.');data.network=data.network.toLowerCase()}const r=await write(e,'UPDATE records SET payload=?,updated=? WHERE id=? AND owner=? AND kind=?'+(kind==='job'?" AND json_extract(payload,'$.status') IN ('Queued','Failed','Canceled')":''),JSON.stringify(data),clock(),id,user.id,kind);if(!changes(r))fail('Not found.',404);return json({id,kind,...data})}
  fail('Not found.',404)
+}
+async function queueURL(req,e,u){
+ requireOwner(u);
+ const x=await smallJSON(req,5000);let source;try{source=youtubeLink(x.url)}catch(e){fail(e.message)}
+ const settings=x.settings||{},data=await normalize(e,u,'job',{
+   title:'YouTube · '+source.id,format:'clip',youtube_url:source.url,status:'Queued',
+   rights:'Owner standing authorization: original or authorized commercially reusable video and speech; no externally sourced protected music.',
+   brief:typeof settings.brief==='string'&&settings.brief.trim()?str(settings.brief,1000):'Authorized video excerpt',
+   clip_seconds:settings.clip_seconds??35,max_clips:settings.max_clips??5,caption_mode:'Auto speech',
+   crop:settings.crop??'Smart reframe',caption_style:settings.caption_style??'Bold',selection:'Highlights',
+   retain_audio:settings.retain_audio??'Retain authorized audio',export_mode:settings.export_mode??'Local only',monetization:'none'
+ },null,true);
+ data.stage='Waiting for URL-enabled renderer';
+ const jobId=await digest(u.id+':youtube:'+JSON.stringify(data));
+ return json(await insertDeterministic(e,u,'job',jobId,data),201);
 }
 async function batchClips(req,e,u){
  const x=await smallJSON(req,30000),sources=x.sources,requestId=str(x.request_id,64,true);
@@ -516,6 +536,10 @@ async function rendererAgent(req,e,path){
  if(parts[0]==='heartbeat'&&req.method==='POST'){
   const x=await smallJSON(req,4000),allow=x.allow_auto===true;
   await write(e,'INSERT INTO renderer_state VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET seen=excluded.seen,allow_auto=excluded.allow_auto',u.id,clock(),allow?1:0);
+  if(u.role==='owner'){
+   const cap=x.allow_url===true?1:0;
+   await write(e,"INSERT INTO automation_settings VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET payload=json_set(automation_settings.payload,'$.url_capable',?) WHERE COALESCE(json_extract(automation_settings.payload,'$.url_capable'),0)!=?",u.id,JSON.stringify({url_capable:cap}),clock(),cap,cap);
+  }
   if(x.job_id){
    const hash=await activeClaim(e,u,x.job_id,x.claim);
    const stage=str(x.stage||'Rendering',100),progress=integer(x.progress??0,0,99);
@@ -534,7 +558,7 @@ async function rendererAgent(req,e,path){
   await recoverExpired(e,u);
   let job=await get(e,"SELECT r.* FROM records r JOIN agent_claims a ON a.job=r.id WHERE a.owner=? AND a.hash=? AND a.created>? AND json_extract(r.payload,'$.status')='Rendering'",u.id,hash,clock()-LEASE);
   if(!job){
-   job=await get(e,"SELECT * FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND (COALESCE(json_extract(payload,'$.local_source_id'),'')='' OR EXISTS(SELECT 1 FROM local_sources WHERE owner=? AND id=json_extract(records.payload,'$.local_source_id') AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)))) ORDER BY created LIMIT 1",u.id,u.id,clock()-300000,clock()-ONLINE);
+   job=await get(e,"SELECT * FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND (COALESCE(json_extract(payload,'$.youtube_url'),'')='' OR ?=1) AND (COALESCE(json_extract(payload,'$.local_source_id'),'')='' OR EXISTS(SELECT 1 FROM local_sources WHERE owner=? AND id=json_extract(records.payload,'$.local_source_id') AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)))) ORDER BY created LIMIT 1",u.id,x.accept_url===true&&u.role==='owner'?1:0,u.id,clock()-300000,clock()-ONLINE);
    if(!job)return json({job:null});
    const r=await e.DB.batch([
     statement(e,"UPDATE records SET payload=json_set(payload,'$.status','Rendering','$.stage','Preparing','$.progress',0,'$.attempts',COALESCE(json_extract(payload,'$.attempts'),0)+1,'$.agent_claim',?),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND NOT EXISTS(SELECT 1 FROM agent_claims WHERE owner=? AND created>?)",hash,clock(),job.id,u.id,u.id,clock()-LEASE),
@@ -563,10 +587,11 @@ async function rendererAgent(req,e,path){
   if(status==='Local ready'&&(!local_count||!new RegExp('^'+id+'/[a-f0-9]{20}$').test(export_folder)))fail('Local export metadata required.');
   if(export_folder&&!/^[a-f0-9-]{36,64}\/[a-f0-9]{20}$/.test(export_folder))fail('Invalid export folder.');
   const media=Array.isArray(x.media)?x.media:[];if(media.length>25)fail('Too many media metadata entries.');
-  const metadata=media.map(m=>({asset_id:str(m.asset_id||'',64),title:str(m.title,160,true),caption:str(m.caption||'',4000),disclosure:str(m.disclosure||'',300),duration:Math.round(integer(Math.round(Number(m.duration||0)*1000),0,180000)/1000),score:m.score==null?null:integer(m.score,0,100),reason:str(m.reason||'',240),framing:str(m.framing||'',120)}));
+  const metadata=media.map(m=>({asset_id:str(m.asset_id||'',64),title:str(m.title,160,true),caption:str(m.caption||'',4000),disclosure:str(m.disclosure||'',300),duration:Math.round(integer(Math.round(Number(m.duration||0)*1000),0,180000)/1000),score:m.score==null?null:integer(m.score,0,100),reason:str(m.reason||'',240),framing:str(m.framing||'',120),description:str(m.description||'',1000),hashtags:str(m.hashtags||'',300),post_caption:str(m.post_caption||'',4000),file:str(m.file||'',100)}));
   if(metadata.some(m=>m.asset_id&&!outputs.includes(m.asset_id)))fail('Media metadata is not an output.');
 
-  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status',?,'$.outputs',json(?),'$.failure',?,'$.local_count',?,'$.export_folder',?,'$.media',json(?),'$.agent_receipt',?,'$.agent_finish_hash',?,'$.stage',?,'$.progress',?), '$.agent_claim'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status')='Rendering' AND json_extract(payload,'$.agent_claim')=?",status,JSON.stringify(outputs),str(x.failure||'',1000),local_count,export_folder,JSON.stringify(metadata),hash,finishHash,status,status==='Failed'?0:100,clock(),id,u.id,hash);
+  const sourceTitle=current.youtube_url&&status!=='Failed'&&x.source_title?str(x.source_title,160):current.title;
+  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.title',?,'$.status',?,'$.outputs',json(?),'$.failure',?,'$.local_count',?,'$.export_folder',?,'$.media',json(?),'$.agent_receipt',?,'$.agent_finish_hash',?,'$.stage',?,'$.progress',?), '$.agent_claim'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status')='Rendering' AND json_extract(payload,'$.agent_claim')=?",sourceTitle,status,JSON.stringify(outputs),str(x.failure||'',1000),local_count,export_folder,JSON.stringify(metadata),hash,finishHash,status,status==='Failed'?0:100,clock(),id,u.id,hash);
   if(!changes(r))fail('Job was changed; output not assigned.',409);await write(e,'DELETE FROM agent_claims WHERE job=? AND owner=?',id,u.id);return json({ok:true})
  }
  if(parts[0]==='assets'&&parts[1]){
@@ -604,6 +629,7 @@ async function api(req,e,u,path){
   return json({...u,storage:{used:stats.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK},youtube:googleReady(e)})
  }
  if(parts[0]==='local-sources'&&req.method==='GET')return json(await all(e,'SELECT id,name,size,has_srt,seen FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE));
+ if(parts[0]==='url-clips'&&req.method==='POST')return queueURL(req,e,u);
  if(parts[0]==='batch'&&req.method==='POST')return batchClips(req,e,u);
  if(parts[0]==='records')return recordsRoute(req,e,u,parts[1],parts[2]);
  if(parts[0]==='assets'){

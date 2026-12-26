@@ -86,8 +86,8 @@ const cell=(a,b='')=>'<strong>'+h(a)+'</strong>'+(b?'<small>'+h(b)+'</small>':''
 const row=x=>'<tr>'+x.map(td).join('')+'</tr>';
 function jobActions(r){
  if(r.status==='Rendering')return button('Cancel','cancel-job',{id:r.id,small:true,danger:true});
- if(r.status==='Queued')return button('Edit','edit',{id:r.id,kind:'job',small:true})+button('Cancel','cancel-job',{id:r.id,small:true});
- if(['Failed','Canceled'].includes(r.status))return button('Retry','retry-job',{id:r.id,small:true})+button('Edit','edit',{id:r.id,kind:'job',small:true})+button('Delete','delete',{id:r.id,kind:'job',small:true,danger:true});
+ if(r.status==='Queued')return (r.youtube_url?'':button('Edit','edit',{id:r.id,kind:'job',small:true}))+button('Cancel','cancel-job',{id:r.id,small:true});
+ if(['Failed','Canceled'].includes(r.status))return button('Retry','retry-job',{id:r.id,small:true})+(r.youtube_url?'':button('Edit','edit',{id:r.id,kind:'job',small:true}))+button('Delete','delete',{id:r.id,kind:'job',small:true,danger:true});
  return button('Delete','delete',{id:r.id,kind:'job',small:true,danger:true})
 }
 function actions(k,r){return '<div class="actions">'+(k==='job'&&!['Queued','Failed'].includes(r.status)?'':button(r.status==='Failed'&&k==='job'?'Requeue':'Edit','edit',{id:r.id,kind:k,small:true}))+button('Delete','delete',{id:r.id,kind:k,small:true,danger:true})+'</div>'}
@@ -121,7 +121,7 @@ function overview(){
  const feed=state.post.slice(0,5).map(x=>'<div class="listrow"><div><strong>'+h(x.title)+'</strong><small>'+h(rowName('channel',x.channel_id))+' · '+date(x.updated)+'</small></div>'+status(x.status)+'</div>').join('');
  const recent=feed||empty('No posts in the queue','Create a post draft or upload media.',button('New post','new',{kind:'post',small:true}));
  const campaign=state.campaign.filter(x=>x.status==='Active').slice(0,4).map(x=>'<div class="listrow"><div><strong>'+h(x.name)+'</strong><small>'+h(x.model)+'</small></div><span class="mono">'+money(x.rate_cents)+'</span></div>').join('');
- return title('Overview',button('Upload media','upload',{icon:'upload'})+button('Batch clips','batch',{primary:true,icon:'plus'}))+stats+'<div class="overview-grid"><div>'+panel('Publishing queue',recent,button('View posts','go',{id:'post',small:true}))+'<div class="section-space">'+panel('Active campaigns',campaign||empty('No active campaigns','Add campaign terms before producing content.',button('Add campaign','new',{kind:'campaign',small:true})),button('View all','go',{id:'campaign',small:true}))+'</div></div><div>'+panel('Production pipeline',pipeline,button('Manage','go',{id:'job',small:true}))+'<div class="section-space">'+panel('Workspace storage','<div class="panel-body"><div class="stackline"><strong>'+size(me.storage.used)+'</strong><small>'+size(me.storage.limit)+'</small><div class="progress"><i style="width:'+Math.min(100,Math.round(me.storage.used/me.storage.limit*100))+'%"></i></div></div><p class="minor">Private uploads · '+size(me.storage.fileLimit)+' per file</p>'+button('Media library','go',{id:'assets',small:true})+'</div>')+'</div></div></div>'
+ return title('Overview',button('Upload media','upload',{icon:'upload'})+button('Batch clips','batch',{icon:'plus'})+(me.role==='owner'?button('Clip a link','url-clips',{primary:true,icon:'plus'}):''))+stats+'<div class="overview-grid"><div>'+panel('Publishing queue',recent,button('View posts','go',{id:'post',small:true}))+'<div class="section-space">'+panel('Active campaigns',campaign||empty('No active campaigns','Add campaign terms before producing content.',button('Add campaign','new',{kind:'campaign',small:true})),button('View all','go',{id:'campaign',small:true}))+'</div></div><div>'+panel('Production pipeline',pipeline,button('Manage','go',{id:'job',small:true}))+'<div class="section-space">'+panel('Workspace storage','<div class="panel-body"><div class="stackline"><strong>'+size(me.storage.used)+'</strong><small>'+size(me.storage.limit)+'</small><div class="progress"><i style="width:'+Math.min(100,Math.round(me.storage.used/me.storage.limit*100))+'%"></i></div></div><p class="minor">Private uploads · '+size(me.storage.fileLimit)+' per file</p>'+button('Media library','go',{id:'assets',small:true})+'</div>')+'</div></div></div>'
 }
 function assets(){
  const list=state.assets.filter(x=>!filter||x.name.toLowerCase().includes(filter.toLowerCase()));
@@ -135,7 +135,7 @@ function team(){const members=state.members.length?table(['Partner','Joined','Ac
 function search(){return '<input class="search" id="search" aria-label="Search items" placeholder="Search…" value="'+h(filter)+'">'}
 function deviceStrip(){
  const online=state.device.online,connected=state.device.connected,auto=state.preset.enabled;
- return '<div class="device-info"><span class="signal '+(online?'online':'')+'"></span><div><strong>'+(online?'Renderer online':connected?'Renderer offline':'Renderer not connected')+'</strong><small>'+(auto?(state.device.allow_auto&&online?'Auto clipping enabled':'Automation waiting for an opted-in renderer'):'Automatic inbox clipping is off')+'</small></div></div><div class="actions">'+button(auto?'Manage automation':'Set up automation','automation',{primary:auto,small:true})+button(connected?'Renderer settings':'Connect renderer','renderer',{small:true})+'</div>'
+ return '<div class="device-info"><span class="signal '+(online?'online':'')+'"></span><div><strong>'+(online?'Renderer online':connected?'Renderer offline':'Renderer not connected')+'</strong><small>'+(auto?(state.device.allow_auto&&online?'Auto clipping enabled':'Automation waiting for an opted-in renderer'):'Automatic inbox clipping is off')+(me.role==='owner'?' · '+(state.device.allow_url?'URL imports enabled':'URL imports waiting for upgraded renderer'):'')+'</small></div></div><div class="actions">'+button(auto?'Manage automation':'Set up automation','automation',{primary:auto,small:true})+button(connected?'Renderer settings':'Connect renderer','renderer',{small:true})+'</div>'
 }
 function inboxRows(){
  const list=state.local.slice(0,100);
@@ -144,7 +144,7 @@ function inboxRows(){
 function queueStats(){return [['Queued','Queued'],['Rendering','Rendering'],['Ready','Ready'],['Failed','Failed']].map(([label,key])=>'<button type="button" class="queue-stat '+(jobFilter===key?'selected':'')+'" data-action="job-filter" data-id="'+key+'"><small>'+label+'</small><strong>'+state.job.filter(x=>key==='Ready'?['Ready','Local ready'].includes(x.status):x.status===key).length+'</strong></button>').join('')}
 function production(){
  const filterOpts=['All','Queued','Rendering','Ready','Failed','Canceled'].map(x=>'<option'+(x===jobFilter?' selected':'')+'>'+x+'</option>').join('');
- return title('Production',button('Refresh','refresh')+button('New slide / promo','new',{kind:'job'})+button('Batch clips','batch',{primary:true,icon:'plus'}))+
+ return title('Production',button('Refresh','refresh')+button('New slide / promo','new',{kind:'job'})+button('Batch clips','batch',{icon:'plus'})+(me.role==='owner'?button('Clip a link','url-clips',{primary:true,icon:'plus'}):''))+
  '<div class="device-strip" id="device-strip">'+deviceStrip()+'</div><div class="queue-stats" id="queue-stats">'+queueStats()+'</div>'+
  '<section class="panel"><div class="panel-head queue-head"><h2>Production queue <small id="sync-status">Synced</small></h2><div class="actions"><select class="search queue-filter" id="job-filter" aria-label="Filter jobs">'+filterOpts+'</select>'+search()+'</div></div><div id="job-list">'+listing('job')+'</div></section>'+
  '<section class="panel section-space"><div class="panel-head"><h2>Local inbox</h2>'+button('Batch from inbox','batch',{id:'all-local',small:true})+'</div><div class="inbox-scroll" id="inbox-list">'+inboxRows()+'</div></section>';
@@ -205,6 +205,11 @@ function automationModal(){
  openModal('Automatic inbox clipping','<form class="form" data-form="automation"><label class="check"><input name="enabled" type="checkbox"'+(p.enabled?' checked':'')+'> Automatically queue new files in the authorized local inbox</label><div class="split">'+controls+'</div><div class="field"><label>Permission evidence for all inbox footage</label><textarea name="rights" maxlength="1800" placeholder="Owned footage or documented campaign license">'+h(p.rights||'')+'</textarea></div><div class="field"><label>Post context / description</label><textarea name="brief" maxlength="1800">'+h(p.brief||'')+'</textarea></div><label class="check"><input name="authorized" type="checkbox"> I confirm all files placed in this inbox are authorized for this use.</label><label class="check"><input name="audio_authorized" type="checkbox"> I also confirm any retained audio is authorized.</label><p class="form-note">'+(online?'This renderer accepts dashboard automation.':'The local renderer must be started with --allow-dashboard-auto, or opt in through the Windows launcher.')+' Only new distinct files are auto-queued; changing this preset does not requeue old files. Public publishing remains separate.</p>'+footer('Save automation')+'</form>')
 }
 function inviteModal(){openModal('Create invitation','<form class="form" data-form="invite"><div class="field"><label>Partner name</label><input name="name" required maxlength="120"></div><p class="form-note">This creates a single-use key valid for seven days. Each partner receives a separate private workspace.</p>'+footer('Create invitation')+'</form>')}
+function urlClipModal(){
+ const settings={clip_seconds:35,max_clips:5,crop:'Smart reframe',caption_style:'Bold',retain_audio:'Retain authorized audio',export_mode:'Local only'};
+ const controls=['max_clips','clip_seconds','crop','caption_style','retain_audio','export_mode'].map(k=>fieldHtml(fields.job.find(f=>f[0]===k),settings)).join('');
+ openModal('Clip a YouTube link','<form class="form" data-form="url-clips"><div class="field"><label>YouTube video URL</label><input type="url" name="url" required maxlength="1800" placeholder="https://www.youtube.com/watch?v=…"></div><div class="split">'+controls+'</div><div class="field"><label>Optional context</label><input name="brief" maxlength="1000" placeholder="Optional publishing context"></div><p class="form-note">Owner-authorized footage only; no externally sourced protected music. Public or unlisted individual videos and completed replays. The URL-enabled renderer handles transcription, highlights, captions, reframing, titles, descriptions and hashtags. Exports are private/local until reviewed.</p>'+footer('Generate clips')+'</form>');
+}
 function batchModal(id){
  const sources=[...state.local.map(x=>({...x,type:'local'})),...state.assets.filter(x=>x.state==='ready'&&x.mime.startsWith('video/')).map(x=>({...x,type:'cloud'}))];
  if(!sources.length){openModal('Batch clips','<p class="form-note">Add a local inbox source or upload an authorized video first.</p><div class="modal-footer">'+button('Upload','upload',{primary:true})+button('Renderer setup','renderer')+'</div>');return}
@@ -215,7 +220,7 @@ function batchModal(id){
 }
 async function jobOutputs(id){
  const j=await api('records/job/'+id);if(!j)return;
- const rows=(j.media||[]).map((m,index)=>'<div class="listrow"><div><strong>'+h(m.title)+'</strong><small>'+h(m.duration?m.duration+' sec':'Media')+' · '+(m.asset_id?'Cloud':'Local only')+(Number.isFinite(m.score)?' · Editorial '+m.score+'/100':'')+'</small>'+(m.reason?'<small>'+h(m.reason)+'</small>':'')+(m.framing?'<small>'+h(m.framing)+'</small>':'')+'</div>'+(m.asset_id?button('Preview','preview',{id:m.asset_id,small:true}):'')+button('Draft post','draft-post',{id:j.id+':'+index,small:true})+'</div>').join('');
+ const rows=(j.media||[]).map((m,index)=>'<div class="listrow"><div><strong>'+h(m.title)+'</strong><small>'+h(m.duration?m.duration+' sec':'Media')+' · '+(m.asset_id?'Cloud':'Local only')+(Number.isFinite(m.score)?' · Editorial '+m.score+'/100':'')+'</small>'+(m.reason?'<small>'+h(m.reason)+'</small>':'')+(m.framing?'<small>'+h(m.framing)+'</small>':'')+(m.description?'<small>'+h(m.description)+'</small>':'')+(m.hashtags?'<small>'+h(m.hashtags)+'</small>':'')+(m.file?'<small>'+h(m.file)+'</small>':'')+'</div>'+(m.asset_id?button('Preview','preview',{id:m.asset_id,small:true}):'') +button('Copy text','copy-clip',{id:j.id+':'+index,small:true})+button('Draft post','draft-post',{id:j.id+':'+index,small:true})+'</div>').join('');
  openModal('Rendered outputs',(j.export_folder?'<p class="form-note">On your renderer computer:</p><div class="key">exports/'+h(j.export_folder)+'</div>':'')+(j.failure?'<p class="form-error">'+h(j.failure)+'</p>':'')+rows+'<div class="modal-footer">'+button('Done','close')+'</div>')
 }
 function commercePromoModal(key){
@@ -254,7 +259,7 @@ function dealDocument(id,invoice=false){
 }
 async function draftPost(key){
  const [jid,index]=key.split(':'),j=await api('records/job/'+jid);const m=(j.media||[])[Number(index)],aid=m?.asset_id||'';
- await recordModal('post',null,{title:m?.title||j.title,product_id:j.product_id,affiliate_id:j.affiliate_id,ugc_id:j.ugc_id,job_id:j.id,asset_id:aid,status:'Draft',caption:[j.disclosure&&!j.brief?.startsWith(j.disclosure)?j.disclosure:'',j.brief||'',j.affiliate_url&&!j.brief?.includes(j.affiliate_url)?j.affiliate_url:''].filter(Boolean).join('\n\n').slice(0,4000),disclosure:j.disclosure||'',notes:[j.product_tag?'Attach approved platform tag: '+j.product_tag:'',aid?'':'Local export: '+(j.export_folder||'')].filter(Boolean).join('\n')})
+ await recordModal('post',null,{title:m?.title||j.title,product_id:j.product_id,affiliate_id:j.affiliate_id,ugc_id:j.ugc_id,job_id:j.id,asset_id:aid,status:'Draft',caption:(m?.post_caption||[j.disclosure&&!m?.caption?.startsWith(j.disclosure)?j.disclosure:'',m?.caption||j.brief||'',j.affiliate_url&&!m?.caption?.includes(j.affiliate_url)?j.affiliate_url:''].filter(Boolean).join('\n\n')).slice(0,4000),disclosure:j.disclosure||'',notes:[j.product_tag?'Attach approved platform tag: '+j.product_tag:'',aid?'':'Local export: '+(j.export_folder||'')].filter(Boolean).join('\n')})
 }
 function youtubeBatch(id){
  const all=state.assets.filter(x=>x.state==='ready'&&x.mime.startsWith('video/'));const c=state.links.find(x=>x.id===id);
@@ -276,6 +281,8 @@ document.addEventListener('click',async ev=>{
   else if(action==='new'||action==='edit')await recordModal(kind,id);
   else if(action==='upload')uploadModal();
   else if(action==='batch')batchModal(id);
+  else if(action==='url-clips')urlClipModal();
+  else if(action==='copy-clip'){const [jid,i]=id.split(':');const j=await api('records/job/'+jid),m=j.media?.[Number(i)];if(!m)return;const copy=[m.title,m.post_caption||m.caption].filter(Boolean).join('\n\n');try{await navigator.clipboard.writeText(copy);toast('Publishing copy copied.')}catch{openModal('Publishing copy','<div class="key" style="white-space:pre-wrap">'+h(copy)+'</div>')}}
   else if(action==='refresh'){await reload();toast('Refreshed.')}
   else if(action==='job-outputs')await jobOutputs(id);
   else if(action==='automation')automationModal();
@@ -357,13 +364,17 @@ document.addEventListener('submit',async ev=>{
    const x={enabled:fd.get('enabled')==='on',authorized:fd.get('authorized')==='on',audio_authorized:fd.get('audio_authorized')==='on'};
    for(const k of ['rights','brief','clip_seconds','max_clips','caption_mode','crop','caption_style','selection','retain_audio','export_mode'])x[k]=fd.get(k);
    await api('automation',{method:'PUT',body:x});modal.close();await reload();toast(x.enabled?'Automatic clipping enabled.':'Automatic clipping paused.')
+  }else if(f.dataset.form==='url-clips'){
+   const settings={};for(const k of ['max_clips','clip_seconds','crop','caption_style','retain_audio','export_mode','brief'])settings[k]=['max_clips','clip_seconds'].includes(k)?Number(fd.get(k)):fd.get(k);
+   const r=await api('url-clips',{method:'POST',body:{url:fd.get('url'),settings}});
+   modal.close();page='job';jobFilter='All';filter='';await reload();toast(r.created?'Link queued. URL-enabled renderer will process it.':'This video and settings are already in the queue.');
   }else if(f.dataset.form==='batch'){
    const sources=fd.getAll('source').map(v=>{const [type,id]=v.split(':');return{type,id}});const settings={};for(const [k,,type] of fields.job){if(!fd.has(k))continue;settings[k]=type==='number'?Number(fd.get(k)):fd.get(k)}
    const r=await api('batch',{method:'POST',body:{request_id:f.dataset.request,sources,settings,authorized:fd.get('authorized')==='on'}});modal.close();page='job';filter='';await reload();toast(r.ids.length+' jobs queued.')
   }else if(f.dataset.form==='youtube-batch'){
    const ids=fd.getAll('asset');if(ids.length<1||ids.length>10)throw new Error('Select 1–10 reviewed videos.');
    const metadata=await api('media-metadata',{method:'POST',body:{ids}});const completed=[];for(const id of ids){const a=state.assets.find(x=>x.id===id);const m=metadata.find(x=>x.asset_id===id);f.querySelector('#batch-progress').textContent='Uploading '+(completed.length+1)+' of '+ids.length;
-   try{const r=await api('links/'+f.dataset.id+'/private-upload',{method:'POST',timeout:150000,body:{asset_id:id,title:(m?.title||a.name).slice(0,100),description:[m?.disclosure&&!m?.caption?.startsWith(m.disclosure)?m.disclosure:'',m?.caption].filter(Boolean).join('\n\n').slice(0,4000),made_for_kids:fd.get('made_for_kids')==='yes',confirm:fd.get('confirm')==='on'}});completed.push(r)}catch(e){await refresh();throw new Error(completed.length+' uploaded. Batch stopped: '+e.message)}}
+   try{const r=await api('links/'+f.dataset.id+'/private-upload',{method:'POST',timeout:150000,body:{asset_id:id,title:(m?.title||a.name).slice(0,100),description:(m?.post_caption||[m?.disclosure&&!m?.caption?.startsWith(m.disclosure)?m.disclosure:'',m?.caption].filter(Boolean).join('\n\n')).slice(0,4000),made_for_kids:fd.get('made_for_kids')==='yes',confirm:fd.get('confirm')==='on'}});completed.push(r)}catch(e){await refresh();throw new Error(completed.length+' uploaded. Batch stopped: '+e.message)}}
    await reload();openModal('Private uploads complete',completed.map(r=>'<p>'+link(r.url,'Open private video')+'</p>').join('')+'<div class="modal-footer">'+button('Done','close')+'</div>')
   }else if(f.dataset.form==='record'){const k=f.dataset.kind,id=f.dataset.id,x={};for(const fld of fields[k]){const [key,,type]=fld;if(!fd.has(key))continue;let val=fd.get(key);if(type==='money'||type==='percent')val=Math.round(Number(val||0)*100);if(type==='number')val=Number(val||0);x[key]=val}await api('records/'+k+(id?'/'+id:''),{method:id?'PUT':'POST',body:x});modal.close();await reload();toast('Saved.')}
   else if(f.dataset.form==='invite'){const r=await api('invites',{method:'POST',body:{name:fd.get('name')}});await reload();openModal('Invitation created','<p class="form-note">Share the private URL, shared access code, and this one-time invitation separately with the intended partner. Save it now.</p><div class="key">'+h(r.invite)+'</div><p class="minor">Expires '+date(r.expires)+'</p><div class="modal-footer">'+button('Done','close')+'</div>')}

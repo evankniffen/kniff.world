@@ -167,3 +167,32 @@ References:
 - https://developers.cloudflare.com/workers/configuration/routing/routes/
 - https://developers.cloudflare.com/d1/platform/limits/
 - https://developers.google.com/youtube/data/guides/uploading_a_video
+
+### Owner-only link clipping (V6)
+
+From Production → **Clip a link**, paste one YouTube watch, youtu.be, Shorts,
+embed, or completed live replay URL. The Worker normalizes these to a single
+video ID, rejects non-YouTube hosts/channels/playlists, and deduplicates identical
+video/settings combinations. No per-video confirmation modal: owner access
+and a one-time local opt-in authorize the standing original/authorized-footage
+workflow. Do not import externally sourced protected music or sources without
+download and commercial reuse authorization. No cookies, private video
+authentication, DRM or region/access-block workarounds are used. The same
+link may be submitted with changed clip settings for a new version.
+
+The updated Windows launcher reads an explicit `.allow-url-import` marker
+in the runner folder, installs `requirements-url.txt` into the existing
+virtual environment, and uses an installed Deno or supported Node.js runtime.
+The marker is optional; without it URL jobs wait while ordinary uploads work.
+Install Deno once from its official site or Windows package manager if neither
+runtime is available. Remove the marker and restart to disable URL imports.
+The owner renderer claims URL jobs only if it advertises this capability.
+No additional cloud bill; acquisition and processing happen on the owner PC.
+Limited to public/unlisted individual completed videos at most 3 hours and
+1 GB; provider restrictions and extraction failures are surfaced, not bypassed.
+Metadata checks reject music-category and music-track sources. Local speech
+captions, editorial heuristic, face-aware reframing and actual titles are reused.
+Each rendered clip has a separate publishing text file and CSV fields for
+description, hashtags and caption; output details allow copying these directly.
+All public posting remains separate. No external YouTube video was downloaded
+as part of the offline synthetic-source tests.

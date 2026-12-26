@@ -210,3 +210,32 @@ test('Large production queue returns compact summaries and an unchanged revision
  const rev=JSON.parse(body).revision;const unchanged=await call(e,'production?rev='+rev,{cookie});assert.equal(unchanged.status,200);assert.equal((await unchanged.json()).unchanged,true);
  console.log('1000-job summary:',body.length,'bytes;',elapsed.toFixed(1),'ms local adapter (not hosted latency).')
 });
+
+test('Owner URL intake canonicalizes video links, deduplicates settings, and protects old renderers',async()=>{
+ const e=env(),[,a]=await signIn(e);const {c:b}=await partner(e,a);
+ const url='https://youtu.be/aBcDEf123_4?si=abc',body={url,settings:{clip_seconds:20,max_clips:3}};
+ assert.equal((await call(e,'url-clips',{method:'POST',cookie:b,body})).status,404);
+ for(const invalid of ['https://evil.test/watch?v=aBcDEf123_4','https://youtube.com.evil.test/watch?v=aBcDEf123_4','https://www.youtube.com/playlist?list=foo','https://evil@youtube.com/watch?v=aBcDEf123_4','https://youtube.com/watch?v=aBcDEf123_4&v=abcdefghijk','file:///etc/passwd']){
+  assert.equal((await call(e,'url-clips',{method:'POST',cookie:a,body:{...body,url:invalid}})).status,400,invalid);
+ }
+ const r=await call(e,'url-clips',{method:'POST',cookie:a,body});assert.equal(r.status,201,await r.clone().text());const j=await r.json();
+ assert.equal(j.created,true);assert.equal(j.item.youtube_url,'https://www.youtube.com/watch?v=aBcDEf123_4');
+ for(const other of ['https://www.youtube.com/watch?v=aBcDEf123_4&t=60','https://m.youtube.com/shorts/aBcDEf123_4','https://youtube.com/live/aBcDEf123_4','https://www.youtube-nocookie.com/embed/aBcDEf123_4']){
+  const r2=await call(e,'url-clips',{method:'POST',cookie:a,body:{...body,url:other}});assert.equal(r2.status,201);const same=await r2.json();assert.equal(same.created,false);assert.equal(same.item.id,j.item.id);
+ }
+ const key=(await (await call(e,'renderer',{method:'POST',cookie:a})).json()).key,headers={authorization:'Bearer '+key};
+ assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{}})).json()).job,null);
+ assert.equal((await call(e,'agent/heartbeat',{method:'POST',headers,body:{allow_auto:true,allow_url:true}})).status,200);
+ const dev=await (await call(e,'renderer',{cookie:a})).json();assert.equal(dev.allow_url,true);assert.equal(dev.allow_auto,true);
+ assert.equal((await call(e,'automation',{method:'PUT',cookie:a,body:{enabled:false}})).status,200);
+ assert.equal((await (await call(e,'renderer',{cookie:a})).json()).allow_url,true);
+ assert.equal((await call(e,'agent/heartbeat',{method:'POST',headers,body:{allow_auto:true}})).status,200);
+ assert.equal((await (await call(e,'renderer',{cookie:a})).json()).allow_url,false);
+ const claimed=await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true}})).json();
+ assert.equal(claimed.job.id,j.item.id);assert.equal(claimed.job.retain_audio,'Retain authorized audio');
+ const out={job_id:j.item.id,claim:claimed.claim,status:'Local ready',outputs:[],local_count:1,export_folder:j.item.id+'/'+'d'.repeat(20),source_title:'Original educational recording',media:[{title:'Useful moment',description:'An original example.',hashtags:'#Shorts #example',post_caption:'An original example.\n\n#Shorts #example',file:'clip-01.mp4',duration:20}]};
+ assert.equal((await call(e,'agent/finish',{method:'POST',headers,body:out})).status,200);
+ const result=await (await call(e,'records/job/'+j.item.id,{cookie:a})).json();
+ assert.equal(result.title,out.source_title);assert.equal(result.media[0].post_caption,out.media[0].post_caption);assert.equal(result.media[0].hashtags,'#Shorts #example');
+ assert.equal((await call(e,'records/job/'+j.item.id,{cookie:b})).status,404);
+});

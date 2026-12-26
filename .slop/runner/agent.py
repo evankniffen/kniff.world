@@ -54,13 +54,13 @@ class API:
 
 class Device:
     """Independent heartbeat during hashing, transcription and FFmpeg encoding."""
-    def __init__(self,api,allowed):
-        self.api=api;self.allowed=allowed;self.lock=threading.Lock();self.finished=threading.Event();self.wake=threading.Event()
+    def __init__(self,api,allowed,allow_url=False):
+        self.api=api;self.allowed=allowed;self.allow_url=allow_url;self.lock=threading.Lock();self.finished=threading.Event();self.wake=threading.Event()
         self.job=None;self.claim=None;self.stage='Idle';self.progress=0;self.lost=False;self.last=time.monotonic();self.preset={'enabled':False}
         self.thread=threading.Thread(target=self.loop,daemon=True)
     def pulse(self):
         with self.lock:
-            job,claim=self.job,self.claim;payload={'allow_auto':self.allowed}
+            job,claim=self.job,self.claim;payload={'allow_auto':self.allowed,'allow_url':self.allow_url}
             if job:payload.update(job_id=job,claim=claim,stage=self.stage,progress=self.progress)
         try:
             result=self.api.request('heartbeat','POST',payload,timeout=8)
@@ -141,9 +141,9 @@ def scan_inbox(inbox,cache,settle_seconds=5):
             paths[ident]=p;items.append({'id':ident,'name':p.name[:180],'size':info.st_size,'has_srt':has_srt})
     return paths,items
 
-def process(api,exports=None,local_paths=None,model_path=None,device=None):
+def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_url=False):
     requested=secrets.token_hex(32)
-    payload=api.request('next','POST',{'claim':requested},retry=True)
+    payload=api.request('next','POST',{'claim':requested,'accept_url':bool(allow_url)},retry=True)
     j=payload.get('job')
     if not j:return False
     claim=payload['claim'];jid=j['id'];uploaded=[];media=[];count=0;relative=''
@@ -158,7 +158,13 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None):
             for field in ('affiliate_url','product_tag','product_id','affiliate_id','ugc_id'):
                 if j.get(field):job[field]=j[field]
             if j['format']=='clip':
-                if j.get('local_source_id'):
+                if j.get('youtube_url'):
+                    if not allow_url:raise ValueError('URL imports are not enabled on this renderer.')
+                    import url_import
+                    source,title=url_import.retrieve(j['youtube_url'],base,check)
+                    job['title']=title
+                    job['source_url']=j['youtube_url']
+                elif j.get('local_source_id'):
                     source=(local_paths or {}).get(j['local_source_id'])
                     if not source or source.is_symlink() or not source.is_file():raise ValueError('Local source not available on this renderer.')
                     # Confirm the bytes we are going to consume are still the registered input.
@@ -228,10 +234,10 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None):
                 info=metadata.get(path.name,{})
                 media.append({'asset_id':aid or '', 'title':info.get('title',path.stem)[:160],
                     'caption':info.get('caption',j.get('brief',''))[:4000],'disclosure':j.get('disclosure',''),'duration':info.get('duration',0),
-                    'score':info.get('score'),'reason':info.get('reason','')[:240],'framing':info.get('framing','')[:120]})
+                    'score':info.get('score'),'reason':info.get('reason','')[:240],'framing':info.get('framing','')[:120], 'description':info.get('description','')[:1000], 'hashtags':info.get('hashtags','')[:300], 'post_caption':info.get('post_caption','')[:4000], 'file':path.name[:100]})
             state='Ready' if count and count==len(uploaded) else 'Local ready' if count and exports else 'Failed'
             check('Finalizing',99);finishing=True
-            api.request('finish','POST',{'job_id':jid,'claim':claim,'status':state,'outputs':uploaded,'local_count':count if exports else 0,'export_folder':relative,'media':media,'failure':warning},retry=True)
+            api.request('finish','POST',{'job_id':jid,'claim':claim,'status':state,'outputs':uploaded,'local_count':count if exports else 0,'export_folder':relative,'media':media,'failure':warning,'source_title':job['title'] if j.get('youtube_url') else ''},retry=True)
         print('Completed job:',jid,state,'local folder:',relative,flush=True)
     except LeaseEnded as e:print('Stopped:',jid,str(e),flush=True)
     except Exception as e:
@@ -252,6 +258,7 @@ def main():
     p.add_argument('--exports',type=pathlib.Path,default=pathlib.Path('exports'))
     p.add_argument('--model',type=pathlib.Path,default=pathlib.Path(__file__).resolve().parent/'models'/'speech')
     p.add_argument('--allow-dashboard-auto',action='store_true',help='Allow the signed-in workspace to opt in to automatic clipping of this designated inbox.')
+    p.add_argument('--allow-url-import',action='store_true',help='Accept owner-only original/authorized video URL jobs without per-video prompts.')
     p.add_argument('--auto-rights',help='Opt in to automatically queue every new authorized inbox video. Supply commercial-use permission evidence applicable to ALL files.')
     p.add_argument('--auto-count',type=int,default=5)
     p.add_argument('--auto-seconds',type=int,default=35)
@@ -270,7 +277,7 @@ def main():
     except (ValueError,TypeError):
         sent_file.rename(sent_file.with_name('.auto-queued.invalid-'+str(time.time_ns())+'.json'));sent=set()
     if not args.once:print('Renderer running. Inbox:',inbox,'| Exports:',exports,flush=True)
-    device=Device(api,args.allow_dashboard_auto)
+    device=Device(api,args.allow_dashboard_auto,args.allow_url_import)
     last_inventory=None;last_sync=0
     with renderer_lock(exports):
         device.start()
@@ -297,7 +304,7 @@ def main():
                             except Exception as e:print('Auto queue paused:',str(e)[:200],flush=True);break
                             sent.add(identifier);added+=1
                             tmp=sent_file.with_suffix('.tmp');tmp.write_text(json.dumps(sorted(sent)),encoding='utf-8');tmp.replace(sent_file)
-                    worked=process(api,exports,paths,args.model,device)
+                    worked=process(api,exports,paths,args.model,device,args.allow_url_import)
                     if args.once:return
                     if not worked:time.sleep(max(15,args.interval))
                 except Exception as e:

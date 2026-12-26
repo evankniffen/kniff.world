@@ -4,7 +4,7 @@ import argparse, csv, hashlib, json, math, os, re, shutil, sqlite3, subprocess, 
 from pathlib import Path
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw, ImageFont, ImageOps
-import clipper, highlights
+import clipper, highlights, publishing
 
 W,H=1080,1920
 ROOT=Path(__file__).resolve().parent
@@ -45,7 +45,7 @@ def asset(base,p):
     if not a.is_file(): raise ValueError(f"Missing asset: {a}")
     return a
 def digest(j,base,verified_source=None):
-    h=hashlib.sha256((('slop-v5-local:' if verified_source else 'slop-v5:')+json.dumps(j,sort_keys=True,ensure_ascii=False)).encode())
+    h=hashlib.sha256((('slop-v6-local:' if verified_source else 'slop-v6:')+json.dumps(j,sort_keys=True,ensure_ascii=False)).encode())
     paths=[]
     if j['format']=='clip':
         paths.append(j['source'])
@@ -264,14 +264,17 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
                 if cues and write_srt(sidecar,cues,start,length):assets.append(sidecar)
                 burned,framing_reason=clipper.render(src,p,start,length,cues,j,lambda:update(stage,progress))
                 title=choice.title or clipper.clip_title(cues,start,length,f'{j["title"]} - {i+1}')
-                caption=choice.transcript[:300].rsplit(' ',1)[0] if len(choice.transcript)>300 else choice.transcript
+                excerpt=choice.transcript or ' '.join(t for a,b,t in cues if a<start+length and b>start)
+                caption=excerpt[:300].rsplit(' ',1)[0] if len(excerpt)>300 else excerpt
                 caption=caption or j.get('caption','')
+                copy=publishing.copy_for(title,excerpt,j.get('caption',''),j.get('disclosure',''),j.get('affiliate_url',''))
                 actual=verify_video(p)
-                clips.append({'file':p.name,'start':round(start,3),'duration':actual,'title':title,'captions':bool(cues and sidecar.exists()),'overlays':burned,'score':choice.score,'reason':choice.reason,'framing':framing_reason,'caption':caption})
+                clips.append({'file':p.name,'start':round(start,3),'duration':actual,'title':title,'captions':bool(cues and sidecar.exists()),'overlays':burned,'score':choice.score,'reason':choice.reason,'framing':framing_reason,'caption':caption,**copy})
                 assets.append(p)
-                clip_rows.append({'file':p.name,'title':title,'caption':caption,'disclosure':j.get('disclosure',''),'start_seconds':round(start,3),'duration_seconds':actual,'captions':bool(cues and sidecar.exists()),'editorial_score':choice.score,'selection_reason':choice.reason,'framing':framing_reason})
+                copy_path=p.with_suffix('.txt');copy_path.write_text(title+'\n\n'+copy['post_caption']+'\n',encoding='utf-8');assets.append(copy_path)
+                clip_rows.append({'file':p.name,'title':title,'caption':caption,'disclosure':j.get('disclosure',''),'start_seconds':round(start,3),'duration_seconds':actual,'captions':bool(cues and sidecar.exists()),'editorial_score':choice.score,'selection_reason':choice.reason,'framing':framing_reason,**copy})
             with (folder/'publishing.csv').open('w',newline='',encoding='utf-8-sig') as f:
-                w=csv.DictWriter(f,fieldnames=['file','title','caption','disclosure','start_seconds','duration_seconds','captions','editorial_score','selection_reason','framing']);w.writeheader();w.writerows({k:(chr(39)+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()} for row in clip_rows)
+                w=csv.DictWriter(f,fieldnames=['file','title','caption','disclosure','start_seconds','duration_seconds','captions','editorial_score','selection_reason','framing','description','hashtags','post_caption']);w.writeheader();w.writerows({k:(chr(39)+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()} for row in clip_rows)
         update('Verifying export files',80)
         dump(folder/'render_manifest.json',{'id':jid,'job':j,'files':[{'name':p.name,'bytes':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in assets],'video_outputs':clips,'created':now(),'publishing_status':'not_published'})
         caption=str(j.get('caption',j['title']));disclosure=str(j.get('disclosure',''));url=str(j.get('affiliate_url',''))
