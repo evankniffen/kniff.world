@@ -10,12 +10,13 @@ def api(path,method='GET',data=None):
  req=u.Request(base+'/slop/api/'+path,method=method,headers={'Origin':base,'Cookie':cookie,'Content-Type':'application/json'},data=json.dumps(data).encode() if data is not None else None)
  return json.loads(op.open(req).read())
 key=api('renderer','POST',{})['key']
+api('automation','PUT',{'enabled':True,'authorized':True,'rights':'Original synthetic test footage and captions','brief':'Original test context','clip_seconds':3,'max_clips':2,'caption_mode':'Auto speech','crop':'Fit with blur','caption_style':'Bold','selection':'Highlights','retain_audio':'Mute','export_mode':'Local only'})
 with tempfile.TemporaryDirectory() as tmp:
  root=pathlib.Path(tmp);inbox=root/'inbox';inbox.mkdir();exports=root/'exports'
  source=inbox/'original.mp4'
  subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','testsrc2=s=640x360:r=24:d=7','-c:v','libx264','-threads','2','-pix_fmt','yuv420p',source],check=True)
  source.with_suffix('.srt').write_text('1\n00:00:00,100 --> 00:00:02,700\nThis is an original test.\n\n2\n00:00:03,100 --> 00:00:05,800\nA second distinct example.\n',encoding='utf-8')
- command=['python',str(pathlib.Path(__file__).resolve().parents[1]/'runner'/'agent.py'),'--url',base+'/slop','--local-test','--once','--inbox',str(inbox),'--exports',str(exports),'--auto-rights','Original synthetic test footage and original captions','--auto-count','2','--auto-seconds','3']
+ command=['python',str(pathlib.Path(__file__).resolve().parents[1]/'runner'/'agent.py'),'--url',base+'/slop','--local-test','--once','--inbox',str(inbox),'--exports',str(exports),'--allow-dashboard-auto']
  subprocess.run(command,env={**os.environ,'SLOP_AGENT_KEY':key},check=True)
  result=next(x for x in api('records/job') if x['title']=='original.mp4')
  assert result['status']=='Local ready',result
@@ -30,4 +31,4 @@ with tempfile.TemporaryDirectory() as tmp:
  assert len(list(csv.DictReader((folder/'publishing.csv').open(encoding='utf-8-sig'))))==2
  subprocess.run(command,env={**os.environ,'SLOP_AGENT_KEY':key},check=True)
  assert len([x for x in api('records/job') if x['title']=='original.mp4'])==1
- print('CLIPS E2E PASS: watched inbox → auto queue → 2 distinct 1080×1920 burned-caption clips → CSV → local ready, duplicate rerun blocked.')
+ print('CLIPS E2E PASS: dashboard preset → watched inbox → auto queue → 2 distinct 1080×1920 burned-caption clips → CSV → local ready, duplicate rerun blocked.')

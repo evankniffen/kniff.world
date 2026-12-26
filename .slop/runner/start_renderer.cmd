@@ -13,7 +13,22 @@ if not exist ".venv\slop-captions-ready" (
 if not exist "models\speech\model.bin" (
   ".venv\Scripts\python.exe" setup_model.py || goto failed
 )
-".venv\Scripts\python.exe" agent.py %*
+if not "%~1"=="" (
+  ".venv\Scripts\python.exe" agent.py %*
+  goto finished
+)
+if exist ".allow-dashboard-auto" (
+  ".venv\Scripts\python.exe" agent.py --allow-dashboard-auto
+  goto finished
+)
+choice /C YN /N /M "Allow this private dashboard to automatically clip authorized files you put in inbox? [Y/N] "
+if errorlevel 2 (
+  ".venv\Scripts\python.exe" agent.py
+) else (
+  type nul > ".allow-dashboard-auto"
+  ".venv\Scripts\python.exe" agent.py --allow-dashboard-auto
+)
+:finished
 if errorlevel 1 goto failed
 pause
 exit /b 0

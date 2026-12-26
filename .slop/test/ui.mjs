@@ -1,0 +1,28 @@
+// Browserless UI smoke: exercises the shipped browser program with controlled DOM/fetch stubs.
+// This is not a visual/layout test or a replacement for a real browser.
+import assert from 'node:assert/strict';
+import {client} from '../ui.mjs';
+const handlers={},calls=[];
+const el={innerHTML:''},mc={innerHTML:'',querySelectorAll:()=>[]},modal={open:false,addEventListener(){},showModal(){this.open=true},close(){this.open=false},setAttribute(){},removeAttribute(){}},notice={className:'',textContent:''};
+const elements={app:el,modal,'modal-content':mc,notice};
+const doc={hidden:false,activeElement:null,getElementById:id=>elements[id]||null,querySelector:()=>null,addEventListener:(name,cb)=>{handlers[name]=cb}};
+const fixture={me:{name:'Test',role:'member',youtube:false,storage:{used:0,limit:40000000,fileLimit:16000000}},revision:'rev1',device:{connected:true,online:true,allow_auto:true},preset:{enabled:true,rights:'Owned',brief:'Context',clip_seconds:35,max_clips:3,caption_mode:'Auto speech',crop:'Fit with blur',caption_style:'Bold',selection:'Highlights',retain_audio:'Mute',export_mode:'Local only'},local:[{id:'a'.repeat(64),name:'<script>footage</script>',size:12345,has_srt:true}],job:[{id:'b'.repeat(64),title:'Rendering test',format:'clip',status:'Rendering',stage:'Encoding clip 1/2',progress:51,created:1,updated:2,output_count:0,media_count:0}],assets:[],links:[],privateUploads:[],channel:[],campaign:[],partner:[],post:[],ledger:[],invites:[],members:[]};
+globalThis.document=doc;globalThis.window={scrollTo(){}};globalThis.location={href:'https://kniff.world/slop',assign(){}};
+globalThis.history={replaceState(){}};
+const savedTimeout=globalThis.setTimeout;globalThis.setTimeout=()=>0;
+globalThis.fetch=async url=>{calls.push(url);if(url.endsWith('/workspace'))return Response.json(fixture);
+ if(url.includes('/production?rev='))return Response.json({unchanged:true,revision:'rev1'});
+ if(url.includes('/records/job/'))return Response.json({id:'b'.repeat(64),title:'Rendered',export_folder:'safe/path',media:[]});
+ throw Error('Unexpected request: '+url)};
+try{
+ client();await new Promise(setImmediate);
+ assert.match(el.innerHTML,/Renderer online/);assert.match(el.innerHTML,/Encoding clip 1\/2/);assert.match(el.innerHTML,/51%/);assert.match(el.innerHTML,/&lt;script&gt;footage/);assert.doesNotMatch(el.innerHTML,/<script>footage/);
+ const click=async(action,id,kind)=>handlers.click({target:{closest:()=>({dataset:{action,id,kind},disabled:false})}});
+ await click('automation');assert.match(mc.innerHTML,/Automatic inbox clipping/);assert.match(mc.innerHTML,/Owned/);assert.match(mc.innerHTML,/name="audio_authorized"/);modal.close();
+ await click('batch','all-local');assert.match(mc.innerHTML,/Select first 12/);assert.match(mc.innerHTML,/name="source"[^>]+checked/);modal.close();
+ await click('job-outputs','b'.repeat(64));assert.match(mc.innerHTML,/safe\/path/);modal.close();
+ handlers.visibilitychange();await new Promise(setImmediate);
+ assert.ok(calls.includes('/slop/api/production?rev=rev1'));
+ assert.equal(calls.filter(x=>x.endsWith('/workspace')).length,1);
+ console.log('UI SMOKE PASS: initial production, progress, escaped names, automation, batch selection, output dialog and revision polling.');
+}finally{globalThis.setTimeout=savedTimeout}

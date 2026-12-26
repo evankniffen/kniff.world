@@ -1,5 +1,5 @@
 import {loginPage, dashboardPage, css, client} from './ui.mjs';
-const P='/slop', DAY=86400000, CHUNK=512*1024, FILE_LIMIT=16*1024*1024, USER_LIMIT=40*1024*1024, TOTAL_LIMIT=160*1024*1024;
+const P='/slop', DAY=86400000, CHUNK=512*1024, FILE_LIMIT=16*1024*1024, USER_LIMIT=40*1024*1024, TOTAL_LIMIT=160*1024*1024, LEASE=240000, ONLINE=100000;
 const enc=new TextEncoder(), dec=new TextDecoder();
 const uuid=()=>crypto.randomUUID(), clock=()=>Date.now();
 const bytes=(n=32)=>crypto.getRandomValues(new Uint8Array(n));
@@ -40,7 +40,7 @@ async function normalize(e,user,kind,input){
   else if(rule[0]==='enum'){if(!rule.slice(1).includes(x))fail('Invalid option: '+name);data[name]=x}
   else if(rule[0]==='url')data[name]=url(x);
   else if(rule[0]==='ref'){data[name]=str(x,64);if(x&&!await get(e,'SELECT id FROM records WHERE id=? AND owner=? AND kind=?',x,user.id,rule[1]))fail('Referenced item not found.')}
-  else if(rule[0]==='local'){data[name]=str(x,64);if(x&&!await get(e,'SELECT id FROM local_sources WHERE id=? AND owner=? AND seen>?',x,user.id,clock()-300000))fail('Local source is not currently connected.')}
+  else if(rule[0]==='local'){data[name]=str(x,64);if(x&&!await get(e,'SELECT id FROM local_sources WHERE id=? AND owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?))',x,user.id,clock()-300000,clock()-ONLINE))fail('Local source is not currently connected.')}
   else if(rule[0]==='asset'){data[name]=str(x,64);if(x&&!await get(e,"SELECT id FROM assets WHERE id=? AND owner=? AND state='ready'",x,user.id))fail('Media not found.')}
   else data[name]=str(x,rule[0],!!rule[1]);
  }
@@ -102,11 +102,65 @@ async function auth(req,e){
 }
 function requireOwner(user){if(user.role!=='owner')fail('Not found.',404)}
 function publicAsset(a){return {id:a.id,name:a.name,mime:a.mime,size:a.size,rights:a.rights,state:a.state,created:a.created}}
-function record(r){const {agent_claim,...p}=JSON.parse(r.payload);return {id:r.id,kind:r.kind,...p,created:r.created,updated:r.updated}}
+function record(r){const {agent_claim,agent_receipt,agent_finish_hash,...p}=JSON.parse(r.payload);return {id:r.id,kind:r.kind,...p,created:r.created,updated:r.updated}}
+function jobSummary(r){const j=record(r);return {id:j.id,kind:j.kind,title:j.title,format:j.format,status:j.status,created:j.created,updated:j.updated,stage:j.stage||'',progress:j.progress||0,attempts:j.attempts||0,local_count:j.local_count||0,output_count:j.output_count??(j.outputs||[]).length,media_count:j.media_count??(j.media||[]).length,export_folder:j.export_folder||'',failure:(j.failure||'').slice(0,300),offer_id:j.offer_id||''}}
+const defaults={enabled:false,rights:'',brief:'',clip_seconds:35,max_clips:5,caption_mode:'Auto speech',crop:'Fit with blur',caption_style:'Bold',selection:'Highlights',retain_audio:'Mute',export_mode:'Local only'};
+async function automation(e,u){const r=await get(e,'SELECT payload FROM automation_settings WHERE owner=?',u.id);return r?{...defaults,...JSON.parse(r.payload)}:{...defaults}}
+async function saveAutomation(req,e,u){
+ const x=await smallJSON(req,10000);if(typeof x.enabled!=='boolean')fail('Invalid automation setting.');
+ const settings={enabled:x.enabled};
+ for(const k of ['rights','brief'])settings[k]=str(x[k]||'',1800,x.enabled);
+ if(x.enabled&&x.authorized!==true)fail('Confirm commercial-use rights for the entire inbox.');
+ for(const k of ['clip_seconds','max_clips']){const rule=kinds.job.fields[k];settings[k]=integer(x[k]??defaults[k],rule[1],rule[2])}
+ for(const k of ['caption_mode','crop','caption_style','selection','retain_audio','export_mode']){
+  const v=x[k]??defaults[k];if(!kinds.job.fields[k].slice(1).includes(v))fail('Invalid automation preset.');settings[k]=v;
+ }
+ if(settings.caption_mode==='Provided SRT')fail('Use Auto speech (matching SRT takes precedence) or Off.');
+ if(settings.retain_audio==='Retain authorized audio'&&x.enabled&&x.audio_authorized!==true)fail('Confirm audio rights.');
+ await write(e,'INSERT INTO automation_settings VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET payload=excluded.payload,updated=excluded.updated',u.id,JSON.stringify(settings),clock());
+ return json(settings);
+}
+async function deviceState(e,u){const [d,key]=await Promise.all([get(e,'SELECT seen,allow_auto FROM renderer_state WHERE owner=?',u.id),get(e,'SELECT hash FROM agent_keys WHERE owner=?',u.id)]);return {connected:!!key,online:!!key&&!!d&&d.seen>clock()-ONLINE,seen:d?.seen||0,allow_auto:!!key&&!!d?.allow_auto}}
+async function recoverExpired(e,u){
+ const cutoff=clock()-LEASE;
+ const stale=await get(e,"SELECT id FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Rendering' AND NOT EXISTS(SELECT 1 FROM agent_claims WHERE job=records.id AND owner=? AND created>?) LIMIT 1",u.id,u.id,cutoff);
+ if(!stale)return;
+ await e.DB.batch([
+  statement(e,`UPDATE records SET payload=json_remove(json_set(payload,'$.status',CASE WHEN COALESCE(json_extract(payload,'$.attempts'),1)>=3 THEN 'Failed' ELSE 'Queued' END,'$.stage','Connection interrupted','$.progress',0,'$.failure',CASE WHEN COALESCE(json_extract(payload,'$.attempts'),1)>=3 THEN 'Renderer disconnected three times. Check the local renderer and retry.' ELSE 'Renderer disconnected; queued for automatic recovery.' END),'$.agent_claim'),updated=? WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Rendering' AND NOT EXISTS(SELECT 1 FROM agent_claims WHERE job=records.id AND owner=? AND created>?)`,clock(),u.id,u.id,cutoff),
+  statement(e,'DELETE FROM agent_claims WHERE owner=? AND created<=?',u.id,cutoff)
+ ]);
+}
+async function production(e,u,recover=true){
+ if(recover)await recoverExpired(e,u);
+ const [jobs,local,device,preset]=await Promise.all([all(e,`SELECT id,kind,created,updated,json_object('title',json_extract(payload,'$.title'),'format',json_extract(payload,'$.format'),'status',json_extract(payload,'$.status'),'stage',json_extract(payload,'$.stage'),'progress',json_extract(payload,'$.progress'),'attempts',json_extract(payload,'$.attempts'),'local_count',json_extract(payload,'$.local_count'),'output_count',COALESCE(json_array_length(payload,'$.outputs'),0),'media_count',COALESCE(json_array_length(payload,'$.media'),0),'export_folder',json_extract(payload,'$.export_folder'),'offer_id',json_extract(payload,'$.offer_id'),'failure',substr(json_extract(payload,'$.failure'),1,300)) AS payload FROM records WHERE owner=? AND kind='job' ORDER BY created DESC LIMIT 1000`,u.id),all(e,'SELECT id,name,size,has_srt FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE),deviceState(e,u),automation(e,u)]);
+ const result={job:jobs.map(jobSummary),local,device:{...device,seen:0},preset};return {...result,revision:await digest(JSON.stringify(result))};
+}
+async function workspace(e,u){
+ const [p,stats,assets,links,uploads,rows,team,invites]=await Promise.all([production(e,u),get(e,'SELECT COALESCE(SUM(size),0) used FROM assets WHERE owner=?',u.id),all(e,'SELECT id,name,mime,size,rights,state,created FROM assets WHERE owner=? ORDER BY created DESC LIMIT 200',u.id),all(e,'SELECT id,provider,channel,title,updated FROM oauth_links WHERE owner=?',u.id),all(e,'SELECT channel,asset,state,video_id,updated FROM private_uploads WHERE owner=? ORDER BY updated DESC LIMIT 200',u.id),all(e,"SELECT * FROM records WHERE owner=? AND kind!='job' ORDER BY updated DESC LIMIT 1000",u.id),u.role==='owner'?all(e,"SELECT id,name,created,disabled FROM users WHERE role='member' ORDER BY created DESC LIMIT 500"):[],u.role==='owner'?all(e,'SELECT hash AS id,name,used,created,expires FROM invites ORDER BY created DESC LIMIT 100'):[]]);
+ const out={...p,me:{...u,storage:{used:stats.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK},youtube:googleReady(e)},assets:assets.map(publicAsset),links,privateUploads:uploads,members:team,invites,channel:[],campaign:[],partner:[],post:[],ledger:[]};
+ for(const r of rows)if(Array.isArray(out[r.kind]))out[r.kind].push(record(r));
+ return out;
+}
+async function jobAction(req,e,u,id,action){
+ if(!/^[a-f0-9-]{36,64}$/.test(id))fail('Not found.',404);
+ const row=await get(e,"SELECT * FROM records WHERE id=? AND owner=? AND kind='job'",id,u.id);
+ if(!row)fail('Not found.',404);const j=record(row);
+ if(action==='cancel'){
+  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Canceled','$.stage','Canceled','$.progress',0),'$.agent_claim'),updated=? WHERE id=? AND owner=? AND json_extract(payload,'$.status') IN ('Queued','Rendering')",clock(),id,u.id);
+  if(!changes(r))fail('Job is no longer cancelable.',409);await write(e,'DELETE FROM agent_claims WHERE job=? AND owner=?',id,u.id);return json({ok:true})
+ }
+ if(action==='retry'){
+  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage','Waiting','$.progress',0,'$.attempts',0,'$.failure',''),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
+  if(!changes(r))fail('Job cannot be retried in its current state.',409);return json({ok:true})
+ }
+ fail('Not found.',404)
+}
+
 async function recordsRoute(req,e,user,kind,id){
  if(!Object.hasOwn(kinds,kind))fail('Not found.',404);
+ if(req.method==='GET'&&id){const row=await get(e,'SELECT * FROM records WHERE id=? AND owner=? AND kind=?',id,user.id,kind);if(!row)fail('Not found.',404);return json(record(row))}
  if(req.method==='GET'&&!id)return json((await all(e,'SELECT * FROM records WHERE owner=? AND kind=? ORDER BY updated DESC LIMIT 500',user.id,kind)).map(record));
- if(req.method==='DELETE'&&id){const r=await write(e,'DELETE FROM records WHERE id=? AND owner=? AND kind=?',id,user.id,kind);if(!changes(r))fail('Not found.',404);return json({ok:true})}
+ if(req.method==='DELETE'&&id){const r=await write(e,'DELETE FROM records WHERE id=? AND owner=? AND kind=?'+(kind==='job'?" AND json_extract(payload,'$.status')!='Rendering'":''),id,user.id,kind);if(!changes(r))fail('Not found.',404);return json({ok:true})}
  if(req.method!=='POST'&&req.method!=='PUT')fail('Not found.',404);
  const data=await normalize(e,user,kind,await smallJSON(req,30000));
  if(kind==='job'&&data.status!=='Queued')fail('Only the renderer can set job completion status.');
@@ -115,7 +169,7 @@ async function recordsRoute(req,e,user,kind,id){
   const r=await write(e,'INSERT INTO records SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM records WHERE owner=?)<1000',nid,user.id,kind,JSON.stringify(data),now,now,user.id);
   if(!changes(r))fail('Record limit reached.',409);return json({id:nid,kind,...data,created:now,updated:now},201)
  }
- if(id&&req.method==='PUT'){const r=await write(e,'UPDATE records SET payload=?,updated=? WHERE id=? AND owner=? AND kind=?'+(kind==='job'?" AND json_extract(payload,'$.status') IN ('Queued','Failed')":''),JSON.stringify(data),clock(),id,user.id,kind);if(!changes(r))fail('Not found.',404);return json({id,kind,...data})}
+ if(id&&req.method==='PUT'){const r=await write(e,'UPDATE records SET payload=?,updated=? WHERE id=? AND owner=? AND kind=?'+(kind==='job'?" AND json_extract(payload,'$.status') IN ('Queued','Failed','Canceled')":''),JSON.stringify(data),clock(),id,user.id,kind);if(!changes(r))fail('Not found.',404);return json({id,kind,...data})}
  fail('Not found.',404)
 }
 async function batchClips(req,e,u){
@@ -125,7 +179,7 @@ async function batchClips(req,e,u){
  for(const item of sources){
   if(!item||!['cloud','local'].includes(item.type))fail('Invalid source.');
   const id=str(item.id,64,true),key=item.type+':'+id;if(seen.has(key))fail('Duplicate source.');seen.add(key);
-  const source=item.type==='cloud'?await get(e,"SELECT name FROM assets WHERE id=? AND owner=? AND state='ready' AND mime LIKE 'video/%'",id,u.id):await get(e,'SELECT name FROM local_sources WHERE id=? AND owner=? AND seen>?',id,u.id,clock()-300000);
+  const source=item.type==='cloud'?await get(e,"SELECT name FROM assets WHERE id=? AND owner=? AND state='ready' AND mime LIKE 'video/%'",id,u.id):await get(e,'SELECT name FROM local_sources WHERE id=? AND owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?))',id,u.id,clock()-300000,clock()-ONLINE);
   if(!source)fail('Source unavailable.');
   const data=await normalize(e,u,'job',{...(x.settings||{}),title:source.name.slice(0,160),format:'clip',source_id:item.type==='cloud'?id:'',local_source_id:item.type==='local'?id:'',status:'Queued'});
   entries.push({id:await digest(u.id+':'+requestId+':'+key),payload:JSON.stringify(data)});
@@ -155,10 +209,20 @@ async function uploadRoute(req,e,u,args){
   const x=await smallJSON(req,4000);const name=str(x.name,180,true),mime=str(x.mime,100),size=integer(x.size,12,FILE_LIMIT),rights=str(x.rights,1800,true);
   if(!mimes.has(mime))fail('Supported formats: MP4, WebM, JPEG and PNG.');
   if(x.authorized!==true)fail('Document permission for commercial use.');
-  const nid=uuid(),now=clock();
+  let nid=uuid();const now=clock();
+  if(x.upload_id!==undefined){
+   const key=str(x.upload_id,36,true);if(!/^[a-f0-9-]{36}$/.test(key))fail('Invalid upload ID.');
+   nid=await digest(u.id+':browser-upload:'+key);
+   const previous=await get(e,'SELECT * FROM assets WHERE id=? AND owner=?',nid,u.id);
+   if(previous){
+    if(previous.name!==name||previous.size!==size||previous.mime!==mime||previous.rights!==rights)fail('Upload metadata differs from the original attempt.',409);
+    const present=previous.state==='ready'?[]:(await all(e,'SELECT num FROM chunks WHERE asset=? ORDER BY num',nid)).map(c=>c.num);
+    return json({id:nid,chunkSize:CHUNK,state:previous.state,present})
+   }
+  }
   const r=await write(e,"INSERT INTO assets SELECT ?,?,?,?,?,?,'uploading',? WHERE (SELECT COALESCE(SUM(size),0) FROM assets WHERE owner=?) + ?<=? AND (SELECT COALESCE(SUM(size),0) FROM assets)+?<=? AND (SELECT COUNT(*) FROM assets WHERE owner=?)<200",nid,u.id,name,mime,size,rights,now,u.id,size,USER_LIMIT,size,TOTAL_LIMIT,u.id);
   if(!changes(r))fail('Free storage quota reached. Delete old media.',409);
-  return json({id:nid,chunkSize:CHUNK},201)
+  return json({id:nid,chunkSize:CHUNK,state:'uploading',present:[]},201)
  }
  if(!id)fail('Not found.',404);const a=await ownedAsset(e,u,id);
  if(req.method==='DELETE'&&!op){await write(e,'DELETE FROM assets WHERE id=? AND owner=?',id,u.id);return json({ok:true})}
@@ -169,6 +233,7 @@ async function uploadRoute(req,e,u,args){
   if(!changes(r))fail('Upload no longer active.',409);return json({ok:true})
  }
  if(op==='finish'&&req.method==='POST'){
+  if(a.state==='ready')return json({ok:true,replayed:true});
   const r=await write(e,"UPDATE assets SET state='ready' WHERE id=? AND owner=? AND state='uploading' AND (SELECT COUNT(*) FROM chunks WHERE asset=?)=? AND (SELECT COALESCE(SUM(length(data)),0) FROM chunks WHERE asset=?)=size",id,u.id,id,Math.ceil(a.size/CHUNK),id);
   if(!changes(r))fail('Incomplete or already finalized upload.',409);return json({ok:true})
  }
@@ -239,6 +304,30 @@ async function publishPrivate(req,e,user,id){
   fail('Upload did not complete cleanly. Check YouTube Studio before any further attempt.',502);
  }
 }
+async function activeClaim(e,u,id,claim,required=true){
+ if(typeof id!=='string'||!/^[a-f0-9-]{36,64}$/.test(id)||typeof claim!=='string'||!/^[a-f0-9]{64}$/.test(claim))fail('Invalid renderer claim.',409);
+ const hash=await digest(claim);
+ const r=await get(e,"SELECT a.job FROM agent_claims a JOIN records r ON r.id=a.job WHERE a.job=? AND a.owner=? AND a.hash=? AND a.created>? AND json_extract(r.payload,'$.status')='Rendering' AND json_extract(r.payload,'$.agent_claim')=a.hash",id,u.id,hash,clock()-LEASE);
+ if(!r&&required)fail('Render lease ended. Stop this job.',409);return r?hash:null
+}
+async function reserveRenderAsset(req,e,u){
+ const x=await smallJSON(req,5000),job=str(x.job_id,64,true),claim=str(x.claim,64,true);await activeClaim(e,u,job,claim);
+ const name=str(x.name,180,true),mime=str(x.mime,100,true),size=integer(x.size,12,FILE_LIMIT),rights=str(x.rights,1800,true),fingerprint=str(x.fingerprint,64,true);
+ if(!mimes.has(mime)||!(/^[a-f0-9]{64}$/.test(fingerprint))||x.authorized!==true)fail('Invalid render asset.');
+ const id=await digest(u.id+':'+job+':'+name);
+ const existing=await get(e,'SELECT a.state,a.size,a.mime,r.fingerprint FROM assets a JOIN render_uploads r ON a.id=r.asset WHERE a.id=? AND a.owner=? AND r.job=?',id,u.id,job);
+ if(existing){
+  if(existing.size!==size||existing.mime!==mime||existing.fingerprint!==fingerprint)fail('A previous render of this file differs; local output kept.',409);
+  const present=existing.state==='ready'?[]:(await all(e,'SELECT num FROM chunks WHERE asset=? ORDER BY num',id)).map(x=>x.num);
+  return json({id,chunkSize:CHUNK,state:existing.state,present})
+ }
+ const result=await e.DB.batch([
+  statement(e,"INSERT INTO assets SELECT ?,?,?,?,?,?,'uploading',? WHERE (SELECT COALESCE(SUM(size),0) FROM assets WHERE owner=?) + ?<=? AND (SELECT COALESCE(SUM(size),0) FROM assets)+?<=? AND (SELECT COUNT(*) FROM assets WHERE owner=?)<200",id,u.id,name,mime,size,rights,clock(),u.id,size,USER_LIMIT,size,TOTAL_LIMIT,u.id),
+  statement(e,'INSERT INTO render_uploads SELECT id,?,?,? FROM assets WHERE id=? AND owner=?',job,u.id,fingerprint,id,u.id)
+ ]);
+ if(!changes(result[0]))fail('Free storage quota reached; local export retained.',409);
+ return json({id,chunkSize:CHUNK,state:'uploading',present:[]},201)
+}
 async function rendererAgent(req,e,path){
  const auth=req.headers.get('authorization')||'',m=/^Bearer ([a-f0-9]{64})$/.exec(auth);
  if(!m)fail('Not found.',404);const u=await get(e,'SELECT u.id,u.name,u.role FROM agent_keys k JOIN users u ON u.id=k.owner WHERE k.hash=? AND u.disabled=0',await digest(m[1]));
@@ -249,25 +338,54 @@ async function rendererAgent(req,e,path){
   const x=await smallJSON(req,48000);if(!Array.isArray(x.sources)||x.sources.length>100)fail('Too many local files.');
   const seen=new Set(),rows=[];
   for(const a of x.sources){const id=str(a.id,64,true),name=str(a.name,180,true),size=integer(a.size,12,100*1024*1024*1024);if(!/^[a-f0-9]{64}$/.test(id)||seen.has(id)||typeof a.has_srt!=='boolean')fail('Invalid local source.');seen.add(id);rows.push({id,name,size,has_srt:a.has_srt?1:0});}
-  await e.DB.batch([statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,`INSERT INTO local_sources SELECT ?,json_extract(value,'$.id'),json_extract(value,'$.name'),json_extract(value,'$.size'),json_extract(value,'$.has_srt'),? FROM json_each(?)`,u.id,clock(),JSON.stringify(rows))]);
+  await e.DB.batch([
+   statement(e,"DELETE FROM local_sources WHERE owner=? AND id NOT IN (SELECT json_extract(value,'$.id') FROM json_each(?))",u.id,JSON.stringify(rows)),
+   statement(e,`INSERT INTO local_sources SELECT ?,json_extract(value,'$.id'),json_extract(value,'$.name'),json_extract(value,'$.size'),json_extract(value,'$.has_srt'),? FROM json_each(?) WHERE true ON CONFLICT(owner,id) DO UPDATE SET name=excluded.name,size=excluded.size,has_srt=excluded.has_srt,seen=excluded.seen WHERE local_sources.name!=excluded.name OR local_sources.size!=excluded.size OR local_sources.has_srt!=excluded.has_srt`,u.id,clock(),JSON.stringify(rows))
+  ]);
   return json({ok:true});
  }
+ if(parts[0]==='heartbeat'&&req.method==='POST'){
+  const x=await smallJSON(req,4000),allow=x.allow_auto===true;
+  await write(e,'INSERT INTO renderer_state VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET seen=excluded.seen,allow_auto=excluded.allow_auto',u.id,clock(),allow?1:0);
+  if(x.job_id){
+   const hash=await activeClaim(e,u,x.job_id,x.claim);
+   const stage=str(x.stage||'Rendering',100),progress=integer(x.progress??0,0,99);
+   const r=await e.DB.batch([
+    statement(e,"UPDATE agent_claims SET created=? WHERE job=? AND owner=? AND hash=? AND EXISTS(SELECT 1 FROM records WHERE id=? AND json_extract(payload,'$.status')='Rendering')",clock(),x.job_id,u.id,hash,x.job_id),
+    statement(e,"UPDATE records SET payload=json_set(payload,'$.stage',?,'$.progress',?),updated=? WHERE id=? AND owner=? AND json_extract(payload,'$.status')='Rendering' AND json_extract(payload,'$.agent_claim')=? AND (COALESCE(json_extract(payload,'$.stage'),'')!=? OR COALESCE(json_extract(payload,'$.progress'),0)!=?)",stage,progress,clock(),x.job_id,u.id,hash,stage,progress)
+   ]);
+   if(!changes(r[0]))fail('Render lease ended. Stop this job.',409)
+  }
+  return json({ok:true,automation:allow?await automation(e,u):{enabled:false}})
+ }
+ if(parts[0]==='reserve'&&req.method==='POST')return reserveRenderAsset(req,e,u);
  if(parts[0]==='next'&&req.method==='POST'){
-  const job=await get(e,"SELECT * FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' ORDER BY created LIMIT 1",u.id);
-  if(!job)return json({job:null});
-  const claim=token(),r=await e.DB.batch([
-   statement(e,"UPDATE records SET payload=json_set(payload,'$.status','Rendering','$.agent_claim',?),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued'",await digest(claim),clock(),job.id,u.id),
-   statement(e,"INSERT INTO agent_claims SELECT id,owner,?,? FROM records WHERE id=? AND owner=? AND json_extract(payload,'$.agent_claim')=? ON CONFLICT(job) DO UPDATE SET hash=excluded.hash,created=excluded.created",await digest(claim),clock(),job.id,u.id,await digest(claim))
-  ]);
-  if(!changes(r[0]))return json({job:null});
+  const x=await smallJSON(req,4000),claim=x.claim||token();if(!/^[a-f0-9]{64}$/.test(claim))fail('Invalid claim.');
+  const hash=await digest(claim);
+  await recoverExpired(e,u);
+  let job=await get(e,"SELECT r.* FROM records r JOIN agent_claims a ON a.job=r.id WHERE a.owner=? AND a.hash=? AND a.created>? AND json_extract(r.payload,'$.status')='Rendering'",u.id,hash,clock()-LEASE);
+  if(!job){
+   job=await get(e,"SELECT * FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND (COALESCE(json_extract(payload,'$.local_source_id'),'')='' OR EXISTS(SELECT 1 FROM local_sources WHERE owner=? AND id=json_extract(records.payload,'$.local_source_id') AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)))) ORDER BY created LIMIT 1",u.id,u.id,clock()-300000,clock()-ONLINE);
+   if(!job)return json({job:null});
+   const r=await e.DB.batch([
+    statement(e,"UPDATE records SET payload=json_set(payload,'$.status','Rendering','$.stage','Preparing','$.progress',0,'$.attempts',COALESCE(json_extract(payload,'$.attempts'),0)+1,'$.agent_claim',?),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND NOT EXISTS(SELECT 1 FROM agent_claims WHERE owner=? AND created>?)",hash,clock(),job.id,u.id,u.id,clock()-LEASE),
+    statement(e,"INSERT INTO agent_claims SELECT id,owner,?,? FROM records WHERE id=? AND owner=? AND json_extract(payload,'$.agent_claim')=? ON CONFLICT(job) DO UPDATE SET hash=excluded.hash,created=excluded.created",hash,clock(),job.id,u.id,hash)
+   ]);
+   if(!changes(r[0]))return json({job:null});
+   job=await get(e,'SELECT * FROM records WHERE id=? AND owner=?',job.id,u.id);
+  }
   const j=record(job),a=j.source_id?await get(e,"SELECT * FROM assets WHERE id=? AND owner=? AND state='ready'",j.source_id,u.id):null;
   return json({job:j,claim,source:a?publicAsset(a):null})
  }
  if(parts[0]==='finish'&&req.method==='POST'){
   const x=await smallJSON(req,125000),id=str(x.job_id,64,true),claim=str(x.claim,64,true),status=x.status;
   if(!['Ready','Local ready','Failed'].includes(status))fail('Invalid status.');
-  const existing=await get(e,'SELECT hash FROM agent_claims WHERE job=? AND owner=?',id,u.id);
-  if(!existing||!await safeEqual(existing.hash,await digest(claim)))fail('Not found.',404);
+  const hash=await digest(claim),finishHash=await digest(JSON.stringify(x));
+  const row=await get(e,"SELECT payload FROM records WHERE id=? AND owner=? AND kind='job'",id,u.id);
+  if(!row)fail('Not found.',404);const current=JSON.parse(row.payload);
+  if(current.agent_receipt===hash&&current.agent_finish_hash===finishHash){await write(e,'DELETE FROM agent_claims WHERE job=? AND owner=? AND hash=?',id,u.id,hash);return json({ok:true,replayed:true})}
+  await activeClaim(e,u,id,claim);
+
   const outputs=Array.isArray(x.outputs)?x.outputs:[];if(outputs.length>25)fail('Too many outputs.');
   for(const a of outputs)if(typeof a!=='string'||!await get(e,"SELECT id FROM assets WHERE owner=? AND id=? AND state='ready'",u.id,a))fail('Output media not found.');
   if(status==='Ready'&&!outputs.length)fail('Ready requires uploaded outputs.');
@@ -278,31 +396,47 @@ async function rendererAgent(req,e,path){
   const metadata=media.map(m=>({asset_id:str(m.asset_id||'',64),title:str(m.title,160,true),caption:str(m.caption||'',4000),disclosure:str(m.disclosure||'',300),duration:Math.round(integer(Math.round(Number(m.duration||0)*1000),0,180000)/1000)}));
   if(metadata.some(m=>m.asset_id&&!outputs.includes(m.asset_id)))fail('Media metadata is not an output.');
 
-  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status',?,'$.outputs',json(?),'$.failure',?,'$.local_count',?,'$.export_folder',?,'$.media',json(?)), '$.agent_claim'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status')='Rendering' AND json_extract(payload,'$.agent_claim')=?",status,JSON.stringify(outputs),str(x.failure||'',1000),local_count,export_folder,JSON.stringify(metadata),clock(),id,u.id,await digest(claim));
+  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status',?,'$.outputs',json(?),'$.failure',?,'$.local_count',?,'$.export_folder',?,'$.media',json(?),'$.agent_receipt',?,'$.agent_finish_hash',?,'$.stage',?,'$.progress',?), '$.agent_claim'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status')='Rendering' AND json_extract(payload,'$.agent_claim')=?",status,JSON.stringify(outputs),str(x.failure||'',1000),local_count,export_folder,JSON.stringify(metadata),hash,finishHash,status,status==='Failed'?0:100,clock(),id,u.id,hash);
   if(!changes(r))fail('Job was changed; output not assigned.',409);await write(e,'DELETE FROM agent_claims WHERE job=? AND owner=?',id,u.id);return json({ok:true})
  }
  if(parts[0]==='assets'&&parts[1]){
   if(req.method==='GET'&&parts[2]==='file')return uploadRoute(req,e,u,parts.slice(1));
-  if(req.method==='PUT'&&parts[2]==='chunk'||req.method==='POST'&&parts[2]==='finish')return uploadRoute(req,e,u,parts.slice(1));
-  if(req.method==='DELETE'&&!parts[2]){const a=await ownedAsset(e,u,parts[1]);if(a.state!=='uploading')fail('Not found.',404);return uploadRoute(req,e,u,parts.slice(1))}
+  if(req.method==='PUT'&&parts[2]==='chunk'||req.method==='POST'&&parts[2]==='finish'){
+   const reserved=await get(e,'SELECT job FROM render_uploads WHERE asset=? AND owner=?',parts[1],u.id);
+   if(reserved){await activeClaim(e,u,reserved.job,req.headers.get('x-render-claim'));if(parts[2]==='finish'&&(await ownedAsset(e,u,parts[1])).state==='ready')return json({ok:true,replayed:true});}
+   return uploadRoute(req,e,u,parts.slice(1))
+  }
+  if(req.method==='DELETE'&&!parts[2]){const a=await ownedAsset(e,u,parts[1]);if(a.state!=='uploading'||await get(e,'SELECT asset FROM render_uploads WHERE asset=?',a.id))fail('Not found.',404);return uploadRoute(req,e,u,parts.slice(1))}
  }
  if(parts[0]==='assets'&&!parts[1]&&req.method==='POST')return uploadRoute(req,e,u,[]);
  fail('Not found.',404)
 }
 async function api(req,e,u,path){
  const parts=path.split('/').filter(Boolean);
+ if(parts[0]==='workspace'&&req.method==='GET')return json(await workspace(e,u));
+ if(parts[0]==='production'&&req.method==='GET'){const p=await production(e,u);return json(new URL(req.url).searchParams.get('rev')===p.revision?{unchanged:true,revision:p.revision}:p)}
+ if(parts[0]==='automation'){if(req.method==='GET')return json(await automation(e,u));if(req.method==='PUT')return saveAutomation(req,e,u)}
+ if(parts[0]==='jobs'&&parts[1]&&req.method==='POST')return jobAction(req,e,u,parts[1],parts[2]);
+ if(parts[0]==='media-metadata'&&req.method==='POST'){
+  const x=await smallJSON(req,4000);if(!Array.isArray(x.ids)||x.ids.length>12||x.ids.some(id=>typeof id!=='string'||id.length>64))fail('Invalid media request.');
+  const rows=await all(e,"SELECT value AS metadata FROM records r,json_each(r.payload,'$.media') WHERE r.owner=? AND r.kind='job' AND json_extract(value,'$.asset_id') IN (SELECT value FROM json_each(?))",u.id,JSON.stringify(x.ids));
+  return json(rows.map(r=>JSON.parse(r.metadata)))
+ }
  if(parts[0]==='me'&&req.method==='GET'){
   const stats=await get(e,'SELECT COALESCE(SUM(size),0) used FROM assets WHERE owner=?',u.id);
   return json({...u,storage:{used:stats.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK},youtube:googleReady(e)})
  }
- if(parts[0]==='local-sources'&&req.method==='GET')return json(await all(e,'SELECT id,name,size,has_srt,seen FROM local_sources WHERE owner=? AND seen>? ORDER BY name',u.id,clock()-300000));
+ if(parts[0]==='local-sources'&&req.method==='GET')return json(await all(e,'SELECT id,name,size,has_srt,seen FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE));
  if(parts[0]==='batch'&&req.method==='POST')return batchClips(req,e,u);
  if(parts[0]==='records')return recordsRoute(req,e,u,parts[1],parts[2]);
- if(parts[0]==='assets')return uploadRoute(req,e,u,parts.slice(1));
+ if(parts[0]==='assets'){
+  if(parts[1]&&['PUT','POST'].includes(req.method)&&await get(e,'SELECT asset FROM render_uploads WHERE asset=? AND owner=?',parts[1],u.id))fail('This upload is managed by the renderer.',409);
+  return uploadRoute(req,e,u,parts.slice(1))
+ }
  if(parts[0]==='renderer'){
-  if(req.method==='GET')return json({connected:!!await get(e,'SELECT hash FROM agent_keys WHERE owner=?',u.id)});
-  if(req.method==='DELETE'){await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id)]);return json({ok:true})}
-  if(req.method==='POST'){const k=token();await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,'INSERT INTO agent_keys VALUES(?,?,?)',await digest(k),u.id,clock())]);return json({key:k},201)}
+  if(req.method==='GET')return json(await deviceState(e,u));
+  if(req.method==='DELETE'){await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,'DELETE FROM renderer_state WHERE owner=?',u.id),statement(e,'UPDATE agent_claims SET created=0 WHERE owner=?',u.id)]);return json({ok:true})}
+  if(req.method==='POST'){const k=token();await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,'DELETE FROM renderer_state WHERE owner=?',u.id),statement(e,'UPDATE agent_claims SET created=0 WHERE owner=?',u.id),statement(e,'INSERT INTO agent_keys VALUES(?,?,?)',await digest(k),u.id,clock())]);return json({key:k},201)}
  }
  if(parts[0]==='private-uploads'&&req.method==='GET')return json(await all(e,'SELECT channel,asset,state,video_id,updated FROM private_uploads WHERE owner=? ORDER BY updated DESC LIMIT 200',u.id));
  if(parts[0]==='links'){
@@ -325,7 +459,7 @@ async function api(req,e,u,path){
    if(typeof x.disabled!=='boolean')fail('Invalid access setting.');
    const member=await get(e,"SELECT id FROM users WHERE id=? AND role='member'",parts[1]);if(!member)fail('Not found.',404);
    const list=[statement(e,"UPDATE users SET disabled=? WHERE id=? AND role='member'",x.disabled?1:0,member.id)];
-   if(x.disabled)list.push(statement(e,'DELETE FROM sessions WHERE user_id=?',member.id),statement(e,'DELETE FROM agent_keys WHERE owner=?',member.id),statement(e,'DELETE FROM local_sources WHERE owner=?',member.id));
+   if(x.disabled)list.push(statement(e,'DELETE FROM sessions WHERE user_id=?',member.id),statement(e,'DELETE FROM agent_keys WHERE owner=?',member.id),statement(e,'DELETE FROM local_sources WHERE owner=?',member.id),statement(e,'DELETE FROM renderer_state WHERE owner=?',member.id),statement(e,'UPDATE agent_claims SET created=0 WHERE owner=?',member.id));
    await e.DB.batch(list);return json({ok:true});
   }
  }

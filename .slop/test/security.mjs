@@ -131,3 +131,71 @@ test('Private publishing reservations prevent duplicate and uncertain retries',a
   const status=await (await call(e,'private-uploads',{cookie})).json();assert.deepEqual(new Set(status.map(x=>x.state)),new Set(['private','uncertain']));
  }finally{globalThis.fetch=prev}
 });
+test('Lease expiry, replayed claims, cancel, and bounded recovery',async()=>{
+ const e=env(),[,a]=await signIn(e);const auth={authorization:'Bearer '+(await (await call(e,'renderer',{method:'POST',cookie:a})).json()).key};
+ const c='a'.repeat(64),d='b'.repeat(64);
+ const row=await (await call(e,'records/job',{method:'POST',cookie:a,body:{title:'Recoverable',format:'carousel',brief:'Own content',slides:'One | A\nTwo | B',rights:'Original'}})).json();
+ const next=claim=>call(e,'agent/next',{method:'POST',body:{claim},headers:auth});
+ const j=await (await next(c)).json();assert.equal(j.job.id,row.id);assert.equal(j.job.attempts,1);
+ assert.equal((await (await next(c)).json()).job.id,row.id);assert.equal((await (await next(d)).json()).job,null);
+ const pulse=await call(e,'agent/heartbeat',{method:'POST',body:{job_id:row.id,claim:c,stage:'Encoding clip 1/2',progress:40,allow_auto:true},headers:auth});assert.equal(pulse.status,200);
+ const ws=await (await call(e,'workspace',{cookie:a})).json();assert.equal(ws.device.online,true);assert.equal(ws.job[0].progress,40);assert.equal(ws.job[0].agent_claim,undefined);assert.equal(ws.job[0].brief,undefined);
+ e.sql.prepare('UPDATE agent_claims SET created=0 WHERE job=?').run(row.id);
+ const renewed=await (await next(d)).json();assert.equal(renewed.job.id,row.id);assert.equal(renewed.job.attempts,2);
+ assert.equal((await call(e,'agent/heartbeat',{method:'POST',body:{job_id:row.id,claim:c},headers:auth})).status,409);
+ assert.equal((await call(e,'jobs/'+row.id+'/cancel',{method:'POST',cookie:a})).status,200);
+ assert.equal((await call(e,'agent/heartbeat',{method:'POST',body:{job_id:row.id,claim:d},headers:auth})).status,409);
+ assert.equal((await call(e,'jobs/'+row.id+'/retry',{method:'POST',cookie:a})).status,200);
+ for(let i=0;i<3;i++){const x=await (await next(c)).json();assert.equal(x.job.attempts,i+1);e.sql.prepare('UPDATE agent_claims SET created=0 WHERE job=?').run(row.id)}
+ assert.equal((await (await next(d)).json()).job,null);
+ const done=await (await call(e,'records/job/'+row.id,{cookie:a})).json();assert.equal(done.status,'Failed');
+});
+test('Resumable renderer and browser uploads, idempotent finish and scoped presets',async()=>{
+ const e=env(),[,a]=await signIn(e);const {c:b}=await partner(e,a);
+ const key=(await (await call(e,'renderer',{method:'POST',cookie:a})).json()).key,auth={authorization:'Bearer '+key};
+ const preset={enabled:true,authorized:true,rights:'Owned',brief:'Original context',caption_mode:'Off',clip_seconds:30,max_clips:3,crop:'Fit',caption_style:'Clean',selection:'Sequential',retain_audio:'Mute',export_mode:'Local only'};
+ assert.equal((await call(e,'automation',{method:'PUT',cookie:a,body:{...preset,authorized:false}})).status,400);
+ assert.equal((await call(e,'automation',{method:'PUT',cookie:a,body:preset})).status,200);
+ assert.equal((await (await call(e,'automation',{cookie:b})).json()).enabled,false);
+ assert.equal((await (await call(e,'agent/heartbeat',{method:'POST',headers:auth,body:{allow_auto:false}})).json()).automation.enabled,false);
+ assert.equal((await (await call(e,'agent/heartbeat',{method:'POST',headers:auth,body:{allow_auto:true}})).json()).automation.enabled,true);
+ const row=await (await call(e,'records/job',{method:'POST',cookie:a,body:{title:'Demo output',format:'carousel',brief:'Own content',slides:'One | A\nTwo | B',rights:'Own image'}})).json();
+ const claim='c'.repeat(64),claim2='d'.repeat(64);
+ await call(e,'agent/next',{method:'POST',body:{claim},headers:auth});
+ const data=Uint8Array.from([0,0,0,20,102,116,121,112,105,115,111,109,0,0,0,0,0,0,0,0]);
+ const fingerprint=Buffer.from(await crypto.subtle.digest('SHA-256',data)).toString('hex');
+ const base={job_id:row.id,claim,name:'clip.mp4',size:data.length,mime:'video/mp4',rights:'Own footage',fingerprint,authorized:true};
+ const re=await call(e,'agent/reserve',{method:'POST',headers:auth,body:base});assert.equal(re.status,201,await re.clone().text());const reserved=await re.json();
+ const aid=reserved.id;
+ assert.equal((await call(e,'agent/assets/'+aid+'/chunk/0',{method:'PUT',headers:auth,raw:true,body:data})).status,409);
+ assert.equal((await call(e,'assets/'+aid+'/chunk/0',{method:'PUT',cookie:a,raw:true,body:data})).status,409);
+ assert.equal((await call(e,'agent/assets/'+aid+'/chunk/0',{method:'PUT',headers:{...auth,'x-render-claim':claim},raw:true,body:data})).status,200);
+ e.sql.prepare('UPDATE agent_claims SET created=0 WHERE job=?').run(row.id);
+ assert.equal((await (await call(e,'agent/next',{method:'POST',body:{claim:claim2},headers:auth})).json()).job.id,row.id);
+ const resume=await (await call(e,'agent/reserve',{method:'POST',headers:auth,body:{...base,claim:claim2}})).json();assert.equal(resume.id,aid);assert.deepEqual(resume.present,[0]);
+ assert.equal((await call(e,'agent/reserve',{method:'POST',headers:auth,body:{...base,claim:claim2,fingerprint:'e'.repeat(64)}})).status,409);
+ assert.equal((await call(e,'agent/assets/'+aid+'/finish',{method:'POST',headers:{...auth,'x-render-claim':claim},body:{}})).status,409);
+ assert.equal((await call(e,'agent/assets/'+aid+'/finish',{method:'POST',headers:{...auth,'x-render-claim':claim2},body:{}})).status,200);
+ const finish={job_id:row.id,claim:claim2,status:'Ready',outputs:[aid],media:[{asset_id:aid,title:'Original clip',duration:10}]};
+ assert.equal((await call(e,'agent/finish',{method:'POST',headers:auth,body:finish})).status,200);
+ const replay=await call(e,'agent/finish',{method:'POST',headers:auth,body:finish});assert.equal(replay.status,200);assert.equal((await replay.json()).replayed,true);
+ assert.equal((await (await call(e,'media-metadata',{method:'POST',cookie:a,body:{ids:[aid]}})).json())[0].title,'Original clip');
+ assert.deepEqual(await (await call(e,'media-metadata',{method:'POST',cookie:b,body:{ids:[aid]}})).json(),[]);
+ const browser={name:'browser.mp4',mime:'video/mp4',size:data.length,rights:'Owned',authorized:true,upload_id:'12345678-1234-1234-1234-123456789abc'};
+ const br=await (await call(e,'assets',{method:'POST',cookie:a,body:browser})).json();
+ assert.equal((await call(e,'assets/'+br.id+'/chunk/0',{method:'PUT',cookie:a,raw:true,body:data})).status,200);
+ const again=await (await call(e,'assets',{method:'POST',cookie:a,body:browser})).json();assert.equal(again.id,br.id);assert.deepEqual(again.present,[0]);
+ assert.equal((await call(e,'assets/'+br.id+'/finish',{method:'POST',cookie:a,body:{}})).status,200);
+ assert.equal((await call(e,'assets/'+br.id+'/finish',{method:'POST',cookie:a,body:{}})).status,200);
+ const final=await (await call(e,'assets',{method:'POST',cookie:a,body:browser})).json();assert.equal(final.state,'ready');
+ assert.equal(e.sql.prepare('SELECT COUNT(*) n FROM assets').get().n,2);
+});
+test('Large production queue returns compact summaries and an unchanged revision',async()=>{
+ const e=env(),[,cookie]=await signIn(e);
+ const insert=e.sql.prepare("INSERT INTO records VALUES(?,'owner','job',?,?,?)");
+ for(let i=0;i<1000;i++)insert.run('fixture-'+i,JSON.stringify({title:'Job '+i,format:'clip',status:'Queued',brief:'a'.repeat(6000),rights:'b'.repeat(1800),slides:'c'.repeat(6000)}),i,i);
+ const start=performance.now();const r=await call(e,'production',{cookie}),body=await r.text(),elapsed=performance.now()-start;
+ assert.equal(r.status,200);assert.equal(JSON.parse(body).job.length,1000);assert.ok(body.length<600000);assert.ok(!body.includes('a'.repeat(100)));
+ const rev=JSON.parse(body).revision;const unchanged=await call(e,'production?rev='+rev,{cookie});assert.equal(unchanged.status,200);assert.equal((await unchanged.json()).unchanged,true);
+ console.log('1000-job summary:',body.length,'bytes;',elapsed.toFixed(1),'ms local adapter (not hosted latency).')
+});

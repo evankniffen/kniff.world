@@ -2,6 +2,16 @@
 
 An isolated, no-dependency Cloudflare Worker application intended for `https://kniff.world/slop`. All records and media are server-side. This folder is not a GitHub Pages application; **do not copy the UI to the static site or embed a gate password in JavaScript**. No existing site content, links, theme, or navigation need to change.
 
+## V3: reliable automatic production
+
+- Production is the default screen, with real renderer connection status, automatic-inbox preset controls, compact queue counters, status filters, 25-job pagination and live stage/progress. A single workspace load replaces separate resource requests. The production screen polls only while visible, pauses during forms, uses a compact summary and revision check, and does not replace the search input on every update.
+- Set your preset under Production → Set up automation, including rights and audio permission. The renderer must explicitly opt in with `python agent.py --allow-dashboard-auto` (or the Windows launcher prompt). Default is disabled; a preset change applies to new inbox files, not all existing files. Disable it at any time to stop new automatic jobs. Local-only rendering remains the default.
+- The renderer keeps its own heartbeat during transcription, hashing and encoding. Interrupted leases expire after four minutes and retry up to three times; user cancellation and retry are explicit. A verified existing output is reused; incomplete/corrupt folders are moved aside, not deleted. A local OS lock prevents concurrent renderers sharing an export folder.
+- Cloud rendering uploads reserve a stable asset per job/output name, resume missing chunks, reject changed bytes and replay completed receipts safely. Browser upload retries within the same dialog reuse upload reservations. Partial files remain visible in Media rather than being silently deleted. Private provider uploads still require review and are never blindly retried.
+- Speech models are kept warm in memory, candidate highlight selection uses indexed cue windows instead of looping across the whole transcript for every candidate, and unchanged source inventories avoid repeated database writes. All processing is bounded by available CPU, disk, file length and provider quotas; no claim of zero latency or universal crash immunity.
+
+**Upgrade:** apply the additive schema to D1 before deploying V3. Update all local renderers to V3 before using the new leases; the previous agent did not send heartbeats and should not keep running. The Windows launcher remembers only your local automation opt-in in `.allow-dashboard-auto`; delete that marker to revoke local permission, or disable automation from the dashboard.
+
 ## Scope
 
 - Private, invite-only individual workspaces; the owner can invite, revoke unused invitations, and suspend/reactivate members without reading their private records.
@@ -36,7 +46,7 @@ npx wrangler deploy
 
 Generate the owner key from a cryptographically secure generator (e.g. `openssl rand -hex 32`); keep it in your password manager. Wrangler commands may require a one-time account authorization. Use the owner key and shared gate together on `/slop`, then generate partner invites from Access. Do not share the owner key.
 
-Before real users join, verify the homepage and notable public pages are unchanged, both Worker routes resolve over HTTPS, anonymous /slop/api/me and /slop/app.js return 404, and invitations, media access, suspension and rendering work against actual D1. Route matching and Worker limits must be verified in the actual zone. The account credentials, DNS settings and D1 ID are not provided in source. The Worker fails closed when secrets or DB binding are missing. No actual Cloudflare deployment is performed by committing this folder. If upgrading the previous version, rerun the idempotent schema command before deploying the new Worker; it adds local source and private upload tables without modifying existing records.
+Before real users join, verify the homepage and notable public pages are unchanged, both Worker routes resolve over HTTPS, anonymous /slop/api/me and /slop/app.js return 404, and invitations, media access, suspension and rendering work against actual D1. Route matching and Worker limits must be verified in the actual zone. The account credentials, DNS settings and D1 ID are not provided in source. The Worker fails closed when secrets or DB binding are missing. No actual Cloudflare deployment is performed by committing this folder. If upgrading a previous version, rerun the idempotent schema command before deploying the new Worker; it adds new tables and indexes without modifying existing records.
 
 ### YouTube (optional)
 
@@ -73,7 +83,7 @@ Opt in only for a folder whose entire contents are approved for the specified co
 python agent.py --auto-rights "Owned footage from our production" --auto-count 6 --auto-seconds 35 --auto-retain-audio
 ```
 
-Omit `--auto-retain-audio` unless all embedded audio is separately authorized. Add `--auto-description "Your context or commentary"` to provide meaningful review context, `--auto-captions Off` for non-speech videos, or specify a separate `--inbox` and `--exports`. Newly catalogued content is queued once per file fingerprint and preset; unchanged files aren't queued again on restarts. The local export directory has a small auto-queue ledger. Auto mode only renders, never uploads publicly. If the renderer goes offline while processing, inspect exports and requeue by creating a new job after checking the original. Local source listings expire after five minutes without an inventory refresh.
+Omit `--auto-retain-audio` unless all embedded audio is separately authorized. Add `--auto-description "Your context or commentary"` to provide meaningful review context, `--auto-captions Off` for non-speech videos, or specify a separate `--inbox` and `--exports`. Newly catalogued content is queued once per file fingerprint and preset; unchanged files aren't queued again on restarts. The local export directory has a small auto-queue ledger. Auto mode only renders, never uploads publicly. If the renderer goes offline while processing, the lease automatically expires and safely requeues eligible jobs. After three interrupted attempts, check the local renderer and use Retry. Local source listings remain available while the renderer heartbeat is active and expire after inactivity.
 
 ### Publishing
 
@@ -83,11 +93,12 @@ Use Media for private previews, download and management, or Social accounts → 
 
 Node 24+ has an included SQLite adapter for local backend tests, with no package installs:
 ```sh
-node --test test/security.mjs
+# Run the full local regression suite (requires Python, Pillow and FFmpeg):
+bash test/all.sh
+# Or start the private local development fixture:
 node test/local.mjs
-# In a separate terminal, or run bash test/e2e.sh for both real renderer tests.
 ```
-Local preview: http://localhost:8765/slop (test-only in-memory database, access code `local-test-code`, test owner key: 64 lowercase 'a' characters; these are fake fixtures and never accepted by production). The preview binds to loopback only. Do not deploy this test harness or store real credentials in it. The server-side and agent tests use local SQLite, not live Cloudflare. Tests cover local catalog scope, idempotent batch queueing, actual 1080×1920 captioned video rendering using a supplied SRT, and no duplicate auto-queue on repeat. The faster-whisper model installation/inference, full browser visual QA, Windows launcher and live OAuth have not been completed in this environment.
+Local preview: http://localhost:8765/slop (test-only in-memory database, access code `local-test-code`, test owner key: 64 lowercase 'a' characters; these are fake fixtures and never accepted by production). The preview binds to loopback only. Do not deploy this test harness or store real credentials in it. The server-side and agent tests use local SQLite, not live Cloudflare. Tests cover local catalog scope, idempotent batch queueing, actual 1080×1920 captioned video rendering using a supplied SRT, no duplicate auto-queue on repeat, stale lease recovery, cancellation, duplicate claim and finish replay, resumable browser/render uploads, scoped automation preferences, and private upload duplicate reservations. The browserless UI smoke exercises the actual client code with mocked DOM and fetch, not a full browser. The faster-whisper model installation/inference, full browser visual QA, Windows launcher and live OAuth have not been completed in this environment.
 
 ## Privacy and security boundaries
 

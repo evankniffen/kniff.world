@@ -1,16 +1,21 @@
 """Offline clipping engine: explicit inputs, speech-based selection and burned captions."""
 from __future__ import annotations
-import json, math, os, re, subprocess, textwrap
+import json, math, os, re, subprocess, textwrap, bisect, functools, tempfile, time
 from pathlib import Path
 
-def transcribe(source: Path, model_path: Path):
+@functools.lru_cache(maxsize=1)
+def speech_model(model_path: str):
+    from faster_whisper import WhisperModel
+    return WhisperModel(model_path,device='cpu',compute_type='int8',local_files_only=True,cpu_threads=max(1,min(4,os.cpu_count() or 2)),num_workers=1)
+
+def transcribe(source: Path, model_path: Path, checkpoint=None):
     if not model_path.is_dir():
         raise ValueError("Caption model not installed. Run python setup_model.py once, then restart the renderer.")
-    from faster_whisper import WhisperModel
-    model=WhisperModel(str(model_path),device='cpu',compute_type='int8',local_files_only=True)
-    segments,_=model.transcribe(str(source),vad_filter=True,word_timestamps=True,beam_size=3)
+    model=speech_model(str(model_path.resolve()))
+    segments,info=model.transcribe(str(source),vad_filter=True,word_timestamps=True,beam_size=3)
     cues=[]
     for seg in segments:
+        if checkpoint:checkpoint('Transcribing speech',5+min(25,int(25*seg.end/max(1,float(getattr(info,'duration',0) or 0)))))
         words=[w for w in (seg.words or []) if w.start is not None and w.end is not None and w.word.strip()]
         if not words:
             if seg.text.strip():cues.append((seg.start,seg.end,seg.text.strip()))
@@ -33,8 +38,12 @@ def windows(duration,length,count,cues,mode):
     starts={0.,max(0.,duration-length)}
     starts.update(float(x) for x in range(0,max(1,int(duration-length)+1),max(1,int(length/2))))
     starts.update(max(0,min(a,duration-length)) for a,_,_ in cues)
+    # Binary search the overlapping cue range instead of scanning the transcript per candidate.
+    cues=sorted(cues,key=lambda x:x[0]);cue_starts=[a for a,_,_ in cues];ends=[]
+    for _,b,_ in cues:ends.append(max(b,ends[-1] if ends else b))
     def value(s):
-        end=s+length;inside=[(a,b,t) for a,b,t in cues if a<end and b>s]
+        end=s+length;lo=bisect.bisect_right(ends,s);hi=bisect.bisect_left(cue_starts,end)
+        inside=[(a,b,t) for a,b,t in cues[lo:hi] if b>s]
         tokens=re.findall(r'\b\w+\b',' '.join(t for _,_,t in inside).lower())
         if not tokens:return -100
         speech=sum(max(0,min(end,b)-max(s,a)) for a,b,_ in inside)/length
@@ -93,7 +102,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     p.write_text(header+'\n'.join(lines)+'\n',encoding='utf-8')
     return bool(lines)
 
-def render(source,target,start,length,cues,job):
+def render(source,target,start,length,cues,job,check=None):
     """Safe fixed filter input; no user-controlled FFmpeg commands or filter strings."""
     crop=job.get('crop','Fit with blur')
     if crop=='Fill center':
@@ -110,8 +119,23 @@ def render(source,target,start,length,cues,job):
     if job.get('retain_audio') is True:cmd+=['-map','0:a:0?','-c:a','aac','-b:a','96k','-af','loudnorm=I=-16:TP=-1.5:LRA=11']
     else:cmd+=['-an']
     cmd+=['-c:v','libx264','-preset','veryfast','-crf','23','-maxrate','1400k','-bufsize','2800k','-pix_fmt','yuv420p','-threads','2','-movflags','+faststart',str(target.resolve())]
-    result=subprocess.run(cmd,cwd=target.parent,capture_output=True,text=True)
-    if result.returncode:raise ValueError('FFmpeg failed: '+result.stderr[-650:])
+    # Poll the real FFmpeg child so canceled jobs stop within a second; no pipe deadlock.
+    with tempfile.TemporaryFile() as log:
+        process=subprocess.Popen(cmd,cwd=target.parent,stdout=subprocess.DEVNULL,stderr=log)
+        deadline=time.monotonic()+max(180,length*30)
+        try:
+            while process.poll() is None:
+                if check:check()
+                if time.monotonic()>deadline:raise TimeoutError('Clip encoding timed out.')
+                time.sleep(.5)
+        except BaseException:
+            process.terminate()
+            try:process.wait(timeout=5)
+            except subprocess.TimeoutExpired:process.kill();process.wait()
+            raise
+        if process.returncode:
+            log.seek(0,2);log.seek(max(0,log.tell()-1000))
+            raise ValueError('FFmpeg failed: '+log.read().decode('utf-8','replace'))
     return use
 
 def clip_title(cues,start,duration,fallback):

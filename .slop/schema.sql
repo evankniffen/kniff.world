@@ -15,3 +15,9 @@ CREATE TABLE IF NOT EXISTS agent_keys(hash TEXT PRIMARY KEY, owner TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS agent_claims(job TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE, owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, hash TEXT NOT NULL, created INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS local_sources(owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, id TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, has_srt INTEGER NOT NULL, seen INTEGER NOT NULL, PRIMARY KEY(owner,id)) STRICT;
 CREATE TABLE IF NOT EXISTS private_uploads(owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, channel TEXT NOT NULL, asset TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('sending','private','uncertain')), video_id TEXT, updated INTEGER NOT NULL, PRIMARY KEY(owner,channel,asset)) STRICT;
+-- v3 additive migration; safe to rerun
+CREATE INDEX IF NOT EXISTS job_queue ON records(owner,kind,json_extract(payload,'$.status'),created);
+CREATE INDEX IF NOT EXISTS agent_lease_owner ON agent_claims(owner,created);
+CREATE TABLE IF NOT EXISTS renderer_state(owner TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, seen INTEGER NOT NULL, allow_auto INTEGER NOT NULL CHECK(allow_auto IN (0,1))) STRICT;
+CREATE TABLE IF NOT EXISTS automation_settings(owner TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, payload TEXT NOT NULL, updated INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS render_uploads(asset TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE, job TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE, owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, fingerprint TEXT NOT NULL, UNIQUE(owner,job,asset)) STRICT;

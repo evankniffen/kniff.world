@@ -9,3 +9,5 @@ runner/inbox/
 runner/exports/
 
 runner/.venv/
+
+runner/.allow-dashboard-auto

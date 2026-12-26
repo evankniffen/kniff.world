@@ -12,7 +12,7 @@ ROOT=Path(__file__).resolve().parent
 def now(): return datetime.now(timezone.utc).isoformat()
 def load(p): return json.loads(Path(p).read_text(encoding="utf-8"))
 def dump(p,obj): Path(p).write_text(json.dumps(obj,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
-def run(args): return subprocess.run([str(a) for a in args],check=True,capture_output=True,text=True)
+def run(args): return subprocess.run([str(a) for a in args],check=True,capture_output=True,text=True,timeout=900)
 def verify_tools():
     for name in ('ffmpeg','ffprobe'):
         if not shutil.which(name): raise ValueError(f"Install {name} and add it to PATH.")
@@ -44,15 +44,16 @@ def asset(base,p):
     a=(base/str(p)).resolve()
     if not a.is_file(): raise ValueError(f"Missing asset: {a}")
     return a
-def digest(j,base):
-    h=hashlib.sha256(("slop-v2:"+json.dumps(j,sort_keys=True,ensure_ascii=False)).encode())
+def digest(j,base,verified_source=None):
+    h=hashlib.sha256((('slop-v3-local:' if verified_source else 'slop-v2:')+json.dumps(j,sort_keys=True,ensure_ascii=False)).encode())
     paths=[]
     if j['format']=='clip':
         paths.append(j['source'])
         if j.get('captions_srt'): paths.append(j['captions_srt'])
     for slide in j.get('slides',[]):
         if slide.get('image'): paths.append(slide['image'])
-    for p in paths:
+    for i,p in enumerate(paths):
+        if i==0 and verified_source and j['format']=='clip':h.update(bytes.fromhex(verified_source));continue
         with asset(base,p).open('rb') as f:
             for chunk in iter(lambda:f.read(1048576),b''):h.update(chunk)
     return h.hexdigest()[:20]
@@ -205,18 +206,28 @@ def make_promo(folder, slides, j):
     for p in files:p.unlink()
     concat.unlink()
     return target
-def do_render(j, base, out):
+def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None):
+    update=checkpoint or (lambda *_:None)
+    update('Validating source',2)
     validate(j); verify_tools() if j['format']!='carousel' else None
-    jid=digest(j,base);c=db_connect(out);folder=out/jid
+    jid=digest(j,base,verified_source);c=db_connect(out);folder=out/jid
     old=c.execute('SELECT status FROM jobs WHERE id=?',(jid,)).fetchone()
     if old and old['status']=='ready' and (folder/'render_manifest.json').exists():
-        manifest=load(folder/'render_manifest.json')
-        for item in manifest['files']:
-            p=folder/item['name']
-            if not p.is_file() or p.stat().st_size!=item['bytes'] or hashlib.sha256(p.read_bytes()).hexdigest()!=item['sha256']:
-                c.close();raise ValueError(f"Existing output failed integrity check: {p}")
-        c.close();print(f"EXISTS {jid} {folder}");return jid
-    if folder.exists(): raise ValueError(f"Existing partial job directory {folder}; inspect before removing/retrying.")
+        try:
+            manifest=load(folder/'render_manifest.json')
+            for item in manifest['files']:
+                p=folder/item['name']
+                if not p.is_file() or p.stat().st_size!=item['bytes']:raise ValueError(f"Existing output failed integrity check: {p}")
+                with p.open('rb') as f:
+                    if hashlib.file_digest(f,'sha256').hexdigest()!=item['sha256']:raise ValueError(f"Existing output failed integrity check: {p}")
+            c.close();update('Using verified local cache',80);print(f"EXISTS {jid} {folder}");return jid
+        except (OSError,ValueError,KeyError,TypeError) as e:
+            if not recover:c.close();raise
+    if folder.exists():
+        if not recover:c.close();raise ValueError(f"Existing partial job directory {folder}; inspect before removing/retrying.")
+        # Preserve any interrupted or corrupt files for inspection; never delete a previous export.
+        backup=out/(jid+'.interrupted-'+str(time.time_ns()))
+        folder.rename(backup)
     folder.mkdir()
     c.execute('INSERT OR REPLACE INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?)',
         (jid,j['title'],j['format'],'rendering',now(),str(folder.resolve()),str(j.get('offer_id','')),j['monetization'],str(j['rights']['evidence']),None));c.commit()
@@ -224,30 +235,33 @@ def do_render(j, base, out):
         assets=[];clips=[]
         if j['format'] in ('carousel','promo'):
             for i,s in enumerate(j['slides']):
+                update('Rendering slide '+str(i+1)+'/'+str(len(j['slides'])),10+int(55*i/len(j['slides'])))
                 p=folder/f'slide-{i+1:02}.jpg';render_slide(s,j,i,len(j['slides']),p,base);assets.append(p)
             if j['format']=='promo':
-                p=make_promo(folder,assets,j);clips.append({'file':p.name,'duration':verify_video(p)});assets.append(p)
+                update('Encoding promo',70);p=make_promo(folder,assets,j);clips.append({'file':p.name,'duration':verify_video(p)});assets.append(p)
         else:
             src=asset(base,j['source']);duration=probe(src)
             count=int(j.get('max_clips',3));length=float(j.get('clip_seconds',30))
             if not 1<=count<=20 or not 3<=length<=180:raise ValueError("max_clips 1–20, clip_seconds 3–180")
             cues=transcript(asset(base,j['captions_srt'])) if j.get('captions_srt') else []
             if j.get('caption_mode')=='Auto speech' and not j.get('captions_srt'):
-                cues=clipper.transcribe(src,Path(j.get('model_path') or ROOT/'models'/'speech'))
+                update('Loading speech model',5);cues=clipper.transcribe(src,Path(j.get('model_path') or ROOT/'models'/'speech'),update)
             if j.get('caption_mode')=='Provided SRT' and not j.get('captions_srt'):
                 raise ValueError("Provided SRT needs a subtitle file or pasted SRT.")
             if j.get('caption_mode')=='Off':cues=[]
             clip_rows=[]
             left=float(j.get('trim_start') or 0);right=min(duration,float(j.get('trim_end') or duration))
             if not (0<=left<right<=duration) or right-left<min(3,duration):raise ValueError('Invalid trim window.')
+            update('Selecting clips',30)
             shifted=[(max(a,left)-left,min(b,right)-left,t) for a,b,t in cues if a<right and b>left]
             windows=clipper.windows(right-left,length,count,shifted,j.get('selection','Highlights'))
             for i,(relative,length) in enumerate(windows):
+                progress=35+int(42*i/max(1,len(windows)));stage='Encoding clip '+str(i+1)+'/'+str(len(windows));update(stage,progress)
                 start=left+relative
                 p=folder/f'clip-{i+1:02}.mp4'
                 sidecar=p.with_suffix('.srt')
                 if cues and write_srt(sidecar,cues,start,length):assets.append(sidecar)
-                burned=clipper.render(src,p,start,length,cues,j)
+                burned=clipper.render(src,p,start,length,cues,j,lambda:update(stage,progress))
                 title=clipper.clip_title(cues,start,length,f'{j["title"]} - {i+1}')
                 actual=verify_video(p)
                 clips.append({'file':p.name,'start':round(start,3),'duration':actual,'title':title,'captions':bool(cues and sidecar.exists()),'overlays':burned})
@@ -255,6 +269,7 @@ def do_render(j, base, out):
                 clip_rows.append({'file':p.name,'title':title,'caption':j.get('caption',''),'disclosure':j.get('disclosure',''),'start_seconds':round(start,3),'duration_seconds':actual,'captions':bool(cues and sidecar.exists())})
             with (folder/'publishing.csv').open('w',newline='',encoding='utf-8-sig') as f:
                 w=csv.DictWriter(f,fieldnames=['file','title','caption','disclosure','start_seconds','duration_seconds','captions']);w.writeheader();w.writerows({k:(chr(39)+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()} for row in clip_rows)
+        update('Verifying export files',80)
         dump(folder/'render_manifest.json',{'id':jid,'job':j,'files':[{'name':p.name,'bytes':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in assets],'video_outputs':clips,'created':now(),'publishing_status':'not_published'})
         caption='\n\n'.join(x for x in [str(j.get('caption',j['title'])),str(j.get('disclosure','')),str(j.get('affiliate_url',''))] if x)
         (folder/'caption.txt').write_text(caption,encoding='utf-8')
