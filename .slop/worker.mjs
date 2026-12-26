@@ -1,4 +1,5 @@
-import {loginPage, dashboardPage, css, client} from './ui.mjs';
+import {loginPage, dashboardPage, css} from './ui.mjs';
+import {clientScript} from './client-bundle.mjs';
 import {commissionCents,scenario,totals,promoCopy,parseCSV} from './commerce.mjs';
 const P='/slop', DAY=86400000, CHUNK=512*1024, FILE_LIMIT=16*1024*1024, USER_LIMIT=40*1024*1024, TOTAL_LIMIT=160*1024*1024, LEASE=240000, ONLINE=100000;
 const enc=new TextEncoder(), dec=new TextDecoder();
@@ -654,7 +655,7 @@ export default {async fetch(req,e){
   if(!user){if(path===P||path===P+'/')return html(loginPage(),200);return response('Not found',404)}
   if((path===P||path===P+'/')&&req.method==='GET')return html(dashboardPage());
   if(path===P+'/styles.css'&&req.method==='GET')return response(css,200,'text/css; charset=utf-8');
-  if(path===P+'/app.js'&&req.method==='GET')return response('('+client.toString()+')();',200,'application/javascript; charset=utf-8');
+  if(path===P+'/app.js'&&req.method==='GET')return response(clientScript,200,'application/javascript; charset=utf-8');
   if(path===P+'/oauth/google/callback')return await connectGoogle(req,e,user,'callback');
   if(path.startsWith(P+'/api/'))return await api(req,e,user,path.slice((P+'/api/').length));
   return response('Not found',404)

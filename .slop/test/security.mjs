@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import worker from '../worker.mjs';
+import {clientScript} from '../client-bundle.mjs';
 import {env} from './local.mjs';
 const key='a'.repeat(64);
 function request(e,path,{method='GET',cookie='',body,origin=e.ORIGIN,raw=false,headers={}}={}){
@@ -21,7 +22,7 @@ test('Anonymous responses, secret fail-closed, and session controls',async()=>{
  assert.equal((await signIn(e,key,'wrong'))[0].status,401);
  const [login,c]=await signIn(e);assert.equal(login.status,303);assert.match(login.headers.get('set-cookie'),/HttpOnly; Secure; SameSite=Lax/);
  assert.equal((await call(e,'me',{cookie:c})).status,200);
- assert.equal((await request(e,'/slop/app.js',{cookie:c})).status,200);
+ const served=await request(e,'/slop/app.js',{cookie:c});assert.equal(served.status,200);assert.equal(await served.text(),clientScript);
  assert.equal((await call(e,'logout',{method:'POST',cookie:c})).status,200);assert.equal((await call(e,'me',{cookie:c})).status,404)
 });
 test('Login accepts the same-origin browser form and rejects foreign or opaque origins',async()=>{

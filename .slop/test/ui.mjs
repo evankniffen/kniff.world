@@ -2,6 +2,9 @@
 // This is not a visual/layout test or a replacement for a real browser.
 import assert from 'node:assert/strict';
 import {client} from '../ui.mjs';
+import {clientScript} from '../client-bundle.mjs';
+import {runInThisContext} from 'node:vm';
+assert.equal(clientScript,'('+client.toString()+')();','Generated browser script must match source.');
 const handlers={},calls=[];
 const el={innerHTML:''},mc={innerHTML:'',querySelectorAll:()=>[]},modal={open:false,addEventListener(){},showModal(){this.open=true},close(){this.open=false},setAttribute(){},removeAttribute(){}},notice={className:'',textContent:''};
 const elements={app:el,modal,'modal-content':mc,notice};
@@ -19,7 +22,7 @@ globalThis.fetch=async url=>{calls.push(url);if(url.endsWith('/workspace'))retur
  if(url.includes('/records/job/'))return Response.json({id:'b'.repeat(64),title:'Rendered',export_folder:'safe/path',media:[]});
  throw Error('Unexpected request: '+url)};
 try{
- client();await new Promise(setImmediate);
+ runInThisContext(clientScript);await new Promise(setImmediate);
  assert.match(el.innerHTML,/Renderer online/);assert.match(el.innerHTML,/Encoding clip 1\/2/);assert.match(el.innerHTML,/51%/);assert.match(el.innerHTML,/&lt;script&gt;footage/);assert.doesNotMatch(el.innerHTML,/<script>footage/);
  const click=async(action,id,kind)=>handlers.click({target:{closest:()=>({dataset:{action,id,kind},disabled:false})}});
  await click('automation');assert.match(mc.innerHTML,/Automatic inbox clipping/);assert.match(mc.innerHTML,/Owned/);assert.match(mc.innerHTML,/name="audio_authorized"/);modal.close();

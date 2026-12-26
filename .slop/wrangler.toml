@@ -13,3 +13,6 @@ ORIGIN = "https://kniff.world"
 binding = "DB"
 database_name = "slop-private"
 database_id = "REPLACE_WITH_D1_ID"
+
+[build]
+command = "node build-client.mjs"
