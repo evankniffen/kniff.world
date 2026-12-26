@@ -1,7 +1,7 @@
 """Build a single self-contained Windows .cmd and its Worker download module."""
 import base64, hashlib, json, pathlib, textwrap, zlib
 root=pathlib.Path(__file__).resolve().parent
-files=("agent.py","url_import.py","review_copy.py")
+files=("agent.py","url_import.py","review_copy.py","start_renderer.cmd","launch_renderer.py")
 items={}
 for name in files:
     blob=(root/'runner'/name).read_bytes()

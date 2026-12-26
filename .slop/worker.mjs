@@ -725,7 +725,7 @@ async function api(req,e,u,path){
   if(parts[1]&&['PUT','POST'].includes(req.method)&&await get(e,'SELECT asset FROM render_uploads WHERE asset=? AND owner=?',parts[1],u.id))fail('This upload is managed by the renderer.',409);
   return uploadRoute(req,e,u,parts.slice(1))
  }
- if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update.cmd"'});
+ if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_9.cmd"'});
  if(parts[0]==='renderer'){
   if(req.method==='GET')return json(await deviceState(e,u));
   if(req.method==='DELETE'){await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,'DELETE FROM renderer_state WHERE owner=?',u.id),statement(e,'UPDATE agent_claims SET created=0 WHERE owner=?',u.id)]);return json({ok:true})}

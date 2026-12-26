@@ -8,4 +8,5 @@ python test/highlights.py
 python test/url_import.py
 python test/review_copy.py
 python test/update_windows.py
+python test/launcher.py
 bash test/e2e.sh

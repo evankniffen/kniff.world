@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as d:
         except update_windows.RendererBusy:pass
     assert not update_windows.apply(r,payload)
     for name,item in payload.items():assert (r/name).read_bytes()==base64.b64decode(item['data'])
-    assert (r/'start_renderer.cmd').read_text()=='existing launcher'
+    assert next(r.glob('.slop-update-backup-*')).joinpath('start_renderer.cmd').read_text()=='existing launcher'
     assert (r/'models'/'model.bin').read_bytes()==b'model'
     assert (r/'inbox'/'footage.mp4').read_bytes()==b'original'
     assert (r/'exports'/'output.mp4').read_bytes()==b'export'

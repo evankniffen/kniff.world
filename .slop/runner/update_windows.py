@@ -1,8 +1,8 @@
 """Bundled local renderer patch installer; no network downloads or credential access."""
 import base64, contextlib, hashlib, os, pathlib, shutil, subprocess, sys, tempfile, time
 
-FILES = ("agent.py", "url_import.py", "review_copy.py")
-RELEASE = 8
+FILES = ("agent.py", "url_import.py", "review_copy.py", "start_renderer.cmd", "launch_renderer.py")
+RELEASE = 9
 
 class RendererBusy(RuntimeError):pass
 
@@ -66,7 +66,7 @@ def apply(root,payload):
         if target.is_symlink() or (target.exists() and not target.is_file()):raise RuntimeError("Unexpected file type; update stopped.")
         content=base64.b64decode(item['data'],validate=True)
         if hashlib.sha256(content).hexdigest()!=item['sha256']:raise RuntimeError("Package integrity check failed.")
-        compile(content,filename,'exec')
+        if filename.endswith('.py'):compile(content,filename,'exec')
         decoded[filename]=content
     if all((root/n).is_file() and (root/n).read_bytes()==v for n,v in decoded.items()):
         return False

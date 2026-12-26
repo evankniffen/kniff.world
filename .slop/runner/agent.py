@@ -2,7 +2,7 @@
 """Local free renderer. No remote code execution; only structured production jobs."""
 import argparse, getpass, json, os, pathlib, re, tempfile, time, urllib.request, urllib.error, urllib.parse, hashlib, uuid, secrets, threading, contextlib
 from slop import do_render, load
-RENDERER_VERSION=8
+RENDERER_VERSION=9
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 class APIError(RuntimeError):
