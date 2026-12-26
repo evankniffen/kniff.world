@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Free, local, offline-first content production and publishing queue."""
-import argparse, csv, hashlib, json, math, os, re, shutil, sqlite3, subprocess, sys, tempfile, urllib.request, urllib.parse, time
+import argparse, csv, hashlib, html, json, math, os, re, shutil, sqlite3, subprocess, sys, tempfile, urllib.request, urllib.parse, time
 from pathlib import Path
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -13,6 +13,8 @@ def now(): return datetime.now(timezone.utc).isoformat()
 def load(p): return json.loads(Path(p).read_text(encoding="utf-8"))
 def dump(p,obj): Path(p).write_text(json.dumps(obj,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
 def run(args): return subprocess.run([str(a) for a in args],check=True,capture_output=True,text=True,timeout=900)
+def file_sha256(p):
+    with Path(p).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 def verify_tools():
     for name in ('ffmpeg','ffprobe'):
         if not shutil.which(name): raise ValueError(f"Install {name} and add it to PATH.")
@@ -45,7 +47,8 @@ def asset(base,p):
     if not a.is_file(): raise ValueError(f"Missing asset: {a}")
     return a
 def digest(j,base,verified_source=None):
-    h=hashlib.sha256((('slop-v6-local:' if verified_source else 'slop-v6:')+json.dumps(j,sort_keys=True,ensure_ascii=False)).encode())
+    version='slop-v10' if j['format']=='clip' else 'slop-v6'
+    h=hashlib.sha256(((version+('-local:' if verified_source else ':'))+json.dumps(j,sort_keys=True,ensure_ascii=False)).encode())
     paths=[]
     if j['format']=='clip':
         paths.append(j['source'])
@@ -155,24 +158,35 @@ def local_transcribe(source,model_path,output):
     segments,_=model.transcribe(str(source),vad_filter=True)
     output.parent.mkdir(parents=True,exist_ok=True);write_srt(output,[(x.start,x.end,x.text.strip()) for x in segments])
     print(f"Wrote {output}")
-def probe(path):
+def probe_media(path):
     meta=json.loads(run(['ffprobe','-v','error','-show_streams','-show_format','-of','json',path]).stdout)
-    if not any(s.get('codec_type')=='video' for s in meta['streams']):raise ValueError("Source has no video stream.")
+    if not any(s.get('codec_type')=='video' and not s.get('disposition',{}).get('attached_pic') for s in meta['streams']):raise ValueError("Source has no moving-image video stream.")
     duration=float(meta['format']['duration'])
     if not math.isfinite(duration) or duration<=0:raise ValueError("Invalid duration.")
-    return duration
+    return duration,any(s.get('codec_type')=='audio' for s in meta['streams'])
+def probe(path):return probe_media(path)[0]
 def timestamps(s):
-    v=s.replace(',','.').split(':')
-    return int(v[0])*3600+int(v[1])*60+float(v[2])
+    match=re.fullmatch(r'(?:(\d+):)?([0-5]?\d):([0-5]?\d)[,.](\d{1,3})',s.strip())
+    if not match:raise ValueError('Invalid caption timestamp.')
+    hours,minutes,seconds,fractions=match.groups()
+    return int(hours or 0)*3600+int(minutes)*60+int(seconds)+int(fractions)/10**len(fractions)
 def transcript(path):
     cues=[]
-    for b in re.split(r'\n\s*\n',Path(path).read_text(encoding='utf-8-sig').replace('\r','').strip()):
+    body=Path(path).read_text(encoding='utf-8-sig').replace('\r\n','\n').replace('\r','\n')
+    for b in re.split(r'\n\s*\n',body.strip()):
         lines=b.splitlines()
         timing=next((i for i,x in enumerate(lines) if '-->' in x),None)
         if timing is None:continue
-        a,z=[x.strip().split(' ')[0] for x in lines[timing].split('-->',1)]
-        cues.append((timestamps(a),timestamps(z),' '.join(lines[timing+1:])))
-    return cues
+        try:
+            a,z=[x.strip().split()[0] for x in lines[timing].split('-->',1)]
+            start,end=timestamps(a),timestamps(z)
+        except (IndexError,ValueError):continue
+        text=' '.join(lines[timing+1:])
+        text=re.sub(r'</?(?:i|b|u|font|c|v|ruby|rt|lang)(?:[\s.][^>]*)?>','',text,flags=re.I)
+        text=re.sub(r'<\d{1,2}:\d{2}[:.]\d{2,3}(?:\.\d{3})?>','',text)
+        text=highlights.tidy(html.unescape(text))
+        if text and end>start:cues.append((start,end,text))
+    return highlights.normalize_cues(cues,float('inf'))
 def select_windows(duration, count, length, cues):
     length=min(length,duration)
     starts=sorted({0.0,*[float(i) for i in range(0, max(1,int(duration-length)+1), max(1,int(length/2)))],*[max(0,min(a,duration-length)) for a,_,_ in cues]})
@@ -186,11 +200,13 @@ def select_windows(duration, count, length, cues):
         selected.append(s)
         if len(selected)==count:break
     return sorted([(s,min(length,duration-s)) for s in selected])
-def verify_video(p):
+def verify_video(p,expected=None):
     d=probe(p)
-    raw=json.loads(run(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=width,height','-of','json',p]).stdout)
+    raw=json.loads(run(['ffprobe','-v','error','-select_streams','V:0','-show_entries','stream=width,height','-of','json',p]).stdout)
     v=raw['streams'][0]
     if (v['width'],v['height'])!=(W,H):raise ValueError("Not 1080x1920.")
+    if expected is not None and abs(d-expected)>max(.45,expected*.01):
+        raise ValueError('Clip duration does not match the selected interval; output retained for inspection.')
     return round(d,3)
 def make_promo(folder, slides, j):
     seconds=float(j.get('seconds_per_slide',3))
@@ -240,43 +256,53 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
             if j['format']=='promo':
                 update('Encoding promo',70);p=make_promo(folder,assets,j);clips.append({'file':p.name,'duration':verify_video(p)});assets.append(p)
         else:
-            src=asset(base,j['source']);duration=probe(src)
+            src=asset(base,j['source']);duration,has_audio=probe_media(src)
             count=int(j.get('max_clips',3));length=float(j.get('clip_seconds',30))
             if not 1<=count<=20 or not 3<=length<=180:raise ValueError("max_clips 1–20, clip_seconds 3–180")
             cues=transcript(asset(base,j['captions_srt'])) if j.get('captions_srt') else []
-            if j.get('caption_mode')=='Auto speech' and not j.get('captions_srt'):
-                update('Loading speech model',5);cues=clipper.transcribe(src,Path(j.get('model_path') or ROOT/'models'/'speech'),update)
-            if j.get('caption_mode')=='Provided SRT' and not j.get('captions_srt'):
-                raise ValueError("Provided SRT needs a subtitle file or pasted SRT.")
+            if j.get('caption_mode')=='Auto speech' and not cues:
+                if has_audio:
+                    update('Loading speech model',5);cues=clipper.transcribe(src,Path(j.get('model_path') or ROOT/'models'/'speech'),update)
+                else:update('Silent source — no speech to transcribe',29)
+            if j.get('caption_mode')=='Provided SRT' and not cues:
+                raise ValueError("Provided SRT needs valid timed subtitle cues. No valid cues were found.")
             if j.get('caption_mode')=='Off':cues=[]
             clip_rows=[]
             left=float(j.get('trim_start') or 0);right=min(duration,float(j.get('trim_end') or duration))
             if not (0<=left<right<=duration) or right-left<min(3,duration):raise ValueError('Invalid trim window.')
             update('Selecting clips',30)
-            shifted=[(max(a,left)-left,min(b,right)-left,t) for a,b,t in cues if a<right and b>left]
+            shifted=clipper.slice_cues(cues,left,right-left,relative=True,strict=True)
             windows=highlights.select(right-left,length,count,shifted,j.get('selection','Highlights'))
+            if not windows:raise ValueError('No usable clip interval was found. Try a shorter clip duration.')
             for i,choice in enumerate(windows):
                 relative,length=choice.start,choice.length
                 progress=35+int(42*i/max(1,len(windows)));stage='Encoding clip '+str(i+1)+'/'+str(len(windows));update(stage,progress)
                 start=left+relative
                 p=folder/f'clip-{i+1:02}.mp4'
                 sidecar=p.with_suffix('.srt')
-                if cues and write_srt(sidecar,cues,start,length):assets.append(sidecar)
-                burned,framing_reason=clipper.render(src,p,start,length,cues,j,lambda:update(stage,progress))
-                title=choice.title or clipper.clip_title(cues,start,length,f'{j["title"]} - {i+1}')
-                excerpt=choice.transcript or ' '.join(t for a,b,t in cues if a<start+length and b>start)
+                clip_cues=clipper.slice_cues(cues,start,length)
+                if clip_cues and write_srt(sidecar,clip_cues,start,length):assets.append(sidecar)
+                burned,framing_reason=clipper.render(src,p,start,length,clip_cues,j,lambda:update(stage,progress))
+                # Titles, descriptions and hashtags come from speech actually
+                # within this interval, not adjacent text beyond trim edges.
+                copy_cues=clipper.slice_cues(cues,start,length,strict=True)
+                excerpt=highlights.tidy(' '.join(t for _,_,t in copy_cues))
+                units=highlights.sentences(copy_cues)
+                title=highlights.title_for(units[0].text) if units else f'{j["title"]} - {i+1}'
+                title=title[:160]
+
                 caption=excerpt[:300].rsplit(' ',1)[0] if len(excerpt)>300 else excerpt
                 caption=caption or j.get('caption','')
                 copy=publishing.copy_for(title,excerpt,j.get('caption',''),j.get('disclosure',''),j.get('affiliate_url',''))
-                actual=verify_video(p)
-                clips.append({'file':p.name,'start':round(start,3),'duration':actual,'title':title,'captions':bool(cues and sidecar.exists()),'overlays':burned,'score':choice.score,'reason':choice.reason,'framing':framing_reason,'caption':caption,**copy})
+                actual=verify_video(p,length)
+                clips.append({'file':p.name,'start':round(start,3),'duration':actual,'title':title,'captions':bool(clip_cues and sidecar.exists()),'overlays':burned,'score':choice.score,'reason':choice.reason,'framing':framing_reason,'caption':caption,**copy})
                 assets.append(p)
                 copy_path=p.with_suffix('.txt');copy_path.write_text(title+'\n\n'+copy['post_caption']+'\n',encoding='utf-8');assets.append(copy_path)
-                clip_rows.append({'file':p.name,'title':title,'caption':caption,'disclosure':j.get('disclosure',''),'start_seconds':round(start,3),'duration_seconds':actual,'captions':bool(cues and sidecar.exists()),'editorial_score':choice.score,'selection_reason':choice.reason,'framing':framing_reason,**copy})
+                clip_rows.append({'file':p.name,'title':title,'caption':caption,'disclosure':j.get('disclosure',''),'start_seconds':round(start,3),'duration_seconds':actual,'captions':bool(clip_cues and sidecar.exists()),'editorial_score':choice.score,'selection_reason':choice.reason,'framing':framing_reason,**copy})
             with (folder/'publishing.csv').open('w',newline='',encoding='utf-8-sig') as f:
                 w=csv.DictWriter(f,fieldnames=['file','title','caption','disclosure','start_seconds','duration_seconds','captions','editorial_score','selection_reason','framing','description','hashtags','post_caption']);w.writeheader();w.writerows({k:(chr(39)+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()} for row in clip_rows)
         update('Verifying export files',80)
-        dump(folder/'render_manifest.json',{'id':jid,'job':j,'files':[{'name':p.name,'bytes':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in assets],'video_outputs':clips,'created':now(),'publishing_status':'not_published'})
+        dump(folder/'render_manifest.json',{'id':jid,'job':j,'files':[{'name':p.name,'bytes':p.stat().st_size,'sha256':file_sha256(p)} for p in assets],'video_outputs':clips,'created':now(),'publishing_status':'not_published'})
         caption=str(j.get('caption',j['title']));disclosure=str(j.get('disclosure',''));url=str(j.get('affiliate_url',''))
         if disclosure and not caption.startswith(disclosure):caption=disclosure+'\n\n'+caption
         if url and url not in caption:caption+='\n\n'+url

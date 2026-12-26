@@ -31,8 +31,9 @@ def choose(w,h,frames):
 def inspect(source,start,length,checkpoint=None):
     try:import cv2
     except ImportError:return None,'full-frame fallback: optional face detector unavailable'
-    cap=cv2.VideoCapture(str(source))
+    cap=None
     try:
+        cap=cv2.VideoCapture(str(source))
         w=cap.get(cv2.CAP_PROP_FRAME_WIDTH);h=cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
         if not cap.isOpened() or not w or not h:return None,'full-frame fallback: video could not be sampled'
         if w/h<=9/16+.025:return None,'preserve portrait source'
@@ -54,4 +55,5 @@ def inspect(source,start,length,checkpoint=None):
         return choose(w,h,frames)
     except (ValueError,RuntimeError,AttributeError,OSError,cv2.error):
         return None,'full-frame fallback: face sampling unavailable'
-    finally:cap.release()
+    finally:
+        if cap is not None:cap.release()

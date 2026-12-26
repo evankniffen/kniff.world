@@ -9,9 +9,54 @@ class TimedCues(list):
         super().__init__();self.groups=[]
     def append_group(self,words):
         if not words:return
-        spans=[(float(w.start),float(w.end),w.word) for w in words]
-        self.append((spans[0][0],spans[-1][1],''.join(w[2] for w in spans).strip()))
-        self.groups.append(spans)
+        self.append_spans((w.start,w.end,w.word) for w in words)
+    def append_spans(self,spans):
+        clean=[]
+        for a,b,t in spans:
+            try:a,b=float(a),float(b)
+            except (TypeError,ValueError):continue
+            if not math.isfinite(a) or not math.isfinite(b) or b<=max(a,0.) or not str(t).strip():continue
+            clean.append((max(a,0.),b,str(t)))
+        if not clean:return
+        clean.sort(key=lambda w:(w[0],w[1]))
+        # Model timestamps occasionally overlap. Keep actual timestamps,
+        # but never lose the longest end in a group.
+        text=''.join(w[2] for w in clean).strip()
+        end=max(w[1] for w in clean)
+        self.append((clean[0][0],end,text))
+        self.groups.append(clean)
+
+
+def slice_cues(cues,start,length,relative=False,strict=False):
+    """Crop captions and word timestamps to a clip; never guess word timing.
+    Coarse SRT cues are preserved only if most of their interval is present;
+    strict mode (used for selection and copy) excludes partial block cues.
+    """
+    result=TimedCues()
+    end=start+length;shift=start if relative else 0.
+    group_keys=set()
+    for spans in getattr(cues,'groups',[]):
+        if not spans:continue
+        group_keys.add((spans[0][0],max(w[1] for w in spans)))
+        inside=[]
+        for a,b,t in spans:
+            if b<=a:continue
+            lo=max(start,a);hi=min(end,b)
+            if hi<=lo:continue
+            if strict and (lo-a>.04 or b-hi>.04):continue
+            if (hi-lo)/(b-a)<.5:continue
+            inside.append((lo-shift,hi-shift,t))
+        result.append_spans(inside)
+    for a,b,t in highlights.normalize_cues(cues,float('inf')):
+        if (a,b) in group_keys:continue
+        lo=max(a,start);hi=min(b,end)
+        if hi<=lo:continue
+        if strict and (a<start-.04 or b>end+.04):continue
+        if (hi-lo)/(b-a)<.5:continue
+        result.append((lo-shift,hi-shift,t))
+    result.sort(key=lambda c:(c[0],c[1]))
+    result.groups.sort(key=lambda g:g[0][0])
+    return result
 
 @functools.lru_cache(maxsize=1)
 def speech_model(model_path: str):
@@ -22,7 +67,7 @@ def transcribe(source: Path, model_path: Path, checkpoint=None):
     if not model_path.is_dir():
         raise ValueError("Caption model not installed. Run python setup_model.py once, then restart the renderer.")
     model=speech_model(str(model_path.resolve()))
-    segments,info=model.transcribe(str(source),vad_filter=True,word_timestamps=True,beam_size=3)
+    segments,info=model.transcribe(str(source),vad_filter=True,word_timestamps=True,beam_size=3,condition_on_previous_text=False)
     cues=TimedCues()
     for seg in segments:
         if checkpoint:checkpoint('Transcribing speech',5+min(25,int(25*seg.end/max(1,float(getattr(info,'duration',0) or 0)))))
@@ -32,7 +77,7 @@ def transcribe(source: Path, model_path: Path, checkpoint=None):
             continue
         group=[]
         for word in words:
-            if group and (len(group)>=5 or word.start-group[-1].end>.6 or word.end-group[0].start>2.6):
+            if group and (len(group)>=5 or len(''.join(w.word for w in group)+word.word)>43 or word.start-group[-1].end>.6 or word.end-group[0].start>2.6):
                 cues.append_group(group);group=[]
             group.append(word)
             if word.word.rstrip().endswith(('.','!','?')):
@@ -67,24 +112,52 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Caption,Arial,{size},{fg},&H00FFFFFF,{outline},&H60000000,-1,0,0,0,100,100,0,0,1,{border},{shadow},2,90,125,420,1
-Style: Hook,Arial,52,&H00FFFFFF,&H00FFFFFF,&H00000000,&H60000000,-1,0,0,0,100,100,0,0,1,3,1,8,100,100,200,1
+Style: Hook,Arial,52,&H00FFFFFF,&H00FFFFFF,&H00000000,&H60000000,-1,0,0,0,100,100,0,0,1,3,1,8,100,100,270,1
 Style: Disclosure,Arial,34,&H00FFFFFF,&H00FFFFFF,&H00000000,&H60000000,-1,0,0,0,100,100,0,0,1,3,0,8,70,70,75,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     lines=[];end=start+length
+    def emit(a,b,sty,txt):
+        if not txt or b<=a or ass_time(a)==ass_time(b):return
+        lines.append(f'Dialogue: 0,{ass_time(a)},{ass_time(b)},{sty},,0,0,0,,{txt}')
     def line(a,b,sty,txt,width):
         txt=safe_text(txt)
-        if not txt or b<=a:return
-        txt=r'\N'.join(textwrap.wrap(txt,width=width,break_long_words=True,break_on_hyphens=False)[:3])
-        lines.append(f'Dialogue: 0,{ass_time(a)},{ass_time(b)},{sty},,0,0,0,,{txt}')
-    # Actual speech-model word timestamps drive active-word highlighting. A supplied SRT
-    # has cue timing only, so it retains block captions instead of pretending word precision.
+        if not txt:return
+        chunks=textwrap.wrap(txt,width=width,break_long_words=True,break_on_hyphens=False)
+        if not chunks:return
+        # Overlay texts are kept in full and fitted within their reserved
+        # area instead of truncating a disclosure or letting it overlap.
+        size_override=''
+        if sty in ('Hook','Disclosure'):
+            available=230 if sty=='Hook' else 175
+            default=52 if sty=='Hook' else 34
+            fit=min(default,max(18,int(available/max(1,len(chunks))/1.2)))
+            if fit<default:size_override=r'{\fs'+str(fit)+'}'
+        emit(a,b,sty,size_override+r'\N'.join(chunks))
+    def blocks(a,b,t):
+        text=safe_text(t)
+        wrapped=textwrap.wrap(text,width=23,break_long_words=True,break_on_hyphens=False)
+        cards=[r'\N'.join(wrapped[i:i+2]) for i in range(0,len(wrapped),2)]
+        # Coarse subtitle cues have only block timing. Split long blocks
+        # proportionally by visible characters (not fabricated word timing).
+        total=sum(len(x) for x in cards)
+        if not total:return
+        cursor=a
+        for i,card in enumerate(cards):
+            finish=b if i+1==len(cards) else cursor+(b-a)*len(card)/total
+            emit(max(start,cursor)-start,min(end,finish)-start,'Caption',card)
+            cursor=finish
     span_groups=getattr(cues,'groups',[])
-    word_cues={(g[0][0],g[-1][1]) for g in span_groups if g}
+    word_cues={(g[0][0],max(x[1] for x in g)) for g in span_groups if g}
     def colored_group(spans):
         parts=[safe_text(w) for _,_,w in spans]
         if not any(parts):return
+        # Keep active-word cards within two safe lines. Exceptional long
+        # tokens still appear as ordinary readable block captions.
+        if any(len(w)>23 for w in parts) or len(textwrap.wrap(' '.join(parts),width=23,break_long_words=False))>2:
+            blocks(spans[0][0],max(s[1] for s in spans),' '.join(parts))
+            return
         for i,(a,b,_) in enumerate(spans):
             aa=max(start,a);bb=min(end,spans[i+1][0] if i+1<len(spans) else b)
             if bb<=aa:continue
@@ -93,19 +166,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 if not word:continue
                 if width and width+len(word)+1>23:out.append(r'\N');width=0
                 elif width:out.append(' ');width+=1
-                # Generated tags only; source text is sanitized above.
                 out.append((r'{\c&H0000E8FF&}'+word+r'{\rCaption}') if k==i else word)
                 width+=len(word)
-            lines.append(f'Dialogue: 0,{ass_time(aa-start)},{ass_time(bb-start)},Caption,,0,0,0,,'+''.join(out))
+            emit(aa-start,bb-start,'Caption',''.join(out))
     for group in span_groups:
-        if group and group[0][0]<end and group[-1][1]>start:colored_group(group)
+        if group and group[0][0]<end and max(s[1] for s in group)>start:colored_group(group)
     for a,b,t in cues:
         if (a,b) in word_cues:continue
-        if a<end and b>start:
-            words=safe_text(t).split();parts=[' '.join(words[i:i+7]) for i in range(0,len(words),7)]
-            for i,part in enumerate(parts):
-                x=a+(b-a)*i/len(parts);y=a+(b-a)*(i+1)/len(parts)
-                line(max(start,x)-start,min(end,y)-start,'Caption',part,25)
+        if a<end and b>start:blocks(a,b,t)
     if hook:line(0,min(length,3),'Hook',hook,27)
     if disclosure:line(0,length,'Disclosure',disclosure,45)
     p.write_text(header+'\n'.join(lines)+'\n',encoding='utf-8')
@@ -119,7 +187,7 @@ def render(source,target,start,length,cues,job,check=None):
         center,framing_reason=framing.inspect(source,start,length,check)
         if center is not None:
             vf=f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920:x='max(0,min(iw-ow,iw*{center:.5f}-ow/2))':y='(ih-oh)/2',setsar=1"
-        else:crop='Fit with blur'
+        else:crop='Fit' if framing_reason=='preserve portrait source' else 'Fit with blur'
     if crop=='Fill center':
         vf='scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1'
     elif crop=='Fit':
@@ -130,10 +198,10 @@ def render(source,target,start,length,cues,job,check=None):
     ass=target.with_suffix('.ass')
     use=ass_file(ass,cues,start,length,job.get('caption_style','Bold'),job.get('hook',''),job.get('disclosure',''))
     if use:vf+=',ass='+ass.name
-    cmd=['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-y','-ss',str(start),'-i',str(source.resolve()),'-t',str(length),'-filter_complex_threads','2','-filter_complex','[0:v]'+vf+'[v]','-map','[v]','-r','30']
-    if job.get('retain_audio') is True:cmd+=['-map','0:a:0?','-c:a','aac','-b:a','96k','-af','loudnorm=I=-16:TP=-1.5:LRA=11']
+    cmd=['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-y','-ss',str(start),'-i',str(source.resolve()),'-t',str(length),'-filter_complex_threads','2','-filter_complex','[0:V:0]'+vf+'[v]','-map','[v]','-r','30']
+    if job.get('retain_audio') is True:cmd+=['-map','0:a:0?','-c:a','aac','-b:a','128k','-af','loudnorm=I=-16:TP=-1.5:LRA=11']
     else:cmd+=['-an']
-    cmd+=['-c:v','libx264','-preset','veryfast','-crf','23','-maxrate','1400k','-bufsize','2800k','-pix_fmt','yuv420p','-threads','2','-movflags','+faststart',str(target.resolve())]
+    cmd+=['-c:v','libx264','-preset','veryfast','-crf','21','-maxrate','4000k','-bufsize','8000k','-pix_fmt','yuv420p','-threads','2','-movflags','+faststart',str(target.resolve())]
     # Poll the real FFmpeg child so canceled jobs stop within a second; no pipe deadlock.
     with tempfile.TemporaryFile() as log:
         process=subprocess.Popen(cmd,cwd=target.parent,stdout=subprocess.DEVNULL,stderr=log)

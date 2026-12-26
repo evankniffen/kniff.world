@@ -1,8 +1,8 @@
 """Bundled local renderer patch installer; no network downloads or credential access."""
 import base64, contextlib, hashlib, os, pathlib, shutil, subprocess, sys, tempfile, time
 
-FILES = ("agent.py", "url_import.py", "review_copy.py", "start_renderer.cmd", "launch_renderer.py")
-RELEASE = 9
+FILES = ("agent.py", "url_import.py", "review_copy.py", "start_renderer.cmd", "launch_renderer.py", "slop.py", "clipper.py", "highlights.py", "framing.py", "publishing.py")
+RELEASE = 10
 
 class RendererBusy(RuntimeError):pass
 

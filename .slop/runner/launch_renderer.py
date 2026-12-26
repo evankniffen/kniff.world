@@ -2,9 +2,10 @@
 import os
 import pathlib
 import re
-import shutil
 import subprocess
 import sys
+
+from url_import import supported_runtime
 
 ROOT = pathlib.Path(__file__).resolve().parent
 
@@ -52,7 +53,7 @@ def path_entries(env, extra=()):
                       ("PROGRAMFILES", "WinGet/Packages")):
         if lookup.get(key):
             packages = pathlib.Path(lookup[key]) / base
-            for pattern in ("Gyan.FFmpeg*/ffmpeg-*/bin", "Gyan.FFmpeg*/bin"):
+            for pattern in ("Gyan.FFmpeg*/ffmpeg-*/bin", "Gyan.FFmpeg*/bin", "DenoLand.Deno*"):
                 try:
                     candidates.extend(str(p) for p in sorted(packages.glob(pattern), reverse=True))
                 except OSError:
@@ -138,6 +139,27 @@ def prepare_ffmpeg(original):
     return env
 
 
+def prepare_url_runtime(env):
+    runtime = supported_runtime(env)
+    if runtime:
+        return env, runtime
+    if os.name != "nt":
+        return env, None
+    winget = next((p for d in env["PATH"].split(os.pathsep) if d
+                   if (p := executable_in(d, "winget"))), None)
+    if not winget:
+        return env, None
+    if not ask("YouTube import needs Deno 2.3+ or Node.js 22+. Install the free Deno runtime from Windows Package Manager now?"):
+        return env, None
+    try:
+        subprocess.run([winget, "install", "--id", "DenoLand.Deno", "--exact", "--source", "winget"],
+                       env=env, timeout=900)
+    except (OSError, subprocess.TimeoutExpired):
+        print("Deno setup did not complete.", flush=True)
+    refreshed = refreshed_env(env)
+    return refreshed, supported_runtime(refreshed)
+
+
 def main(args=()):
     try:
         env = prepare_ffmpeg(os.environ)
@@ -149,24 +171,37 @@ def main(args=()):
             return run([python, "-c", "import " + module], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
         if not python.is_file():
             run([sys.executable, "-m", "venv", venv], check=True)
-        if not (venv / "slop-captions-ready").is_file():
+        if not (venv / "slop-captions-ready").is_file() or not dependency("faster_whisper") or not dependency("PIL"):
             run([python, "-m", "pip", "install", "-r", "requirements-captions.txt"], check=True)
             (venv / "slop-captions-ready").touch()
         if not dependency("cv2"):
             print("Installing optional face detector for smart reframing...", flush=True)
             if run([python, "-m", "pip", "install", "-r", "requirements-smart.txt"]).returncode:
                 print("Smart reframing detector unavailable. Full-frame fallback remains available.", flush=True)
-        if not (ROOT / "models/speech/model.bin").is_file():
+        if not all((ROOT / "models/speech" / name).is_file() for name in ("model.bin", "config.json", "tokenizer.json")):
             run([python, "setup_model.py"], check=True)
         flags = list(args)
-        if (ROOT / ".allow-url-import").is_file():
-            ready = dependency("yt_dlp") or run([python, "-m", "pip", "install", "-r", "requirements-url.txt"]).returncode == 0
-            runtime = shutil.which("deno", path=env["PATH"]) or shutil.which("node", path=env["PATH"])
+        url_opted_in = (ROOT / ".allow-url-import").is_file() or "--allow-url-import" in flags
+        if url_opted_in:
+            # The bundled local EJS package must match yt-dlp. Upgrade the
+            # official PyPI dependency group once per launcher release, not on
+            # every start. A valid existing install may still work offline.
+            marker = venv / "slop-url-ready-v10"
+            if not marker.is_file() or not dependency("yt_dlp") or not dependency("yt_dlp_ejs"):
+                print("Checking and updating free YouTube import dependencies...", flush=True)
+                if run([python, "-m", "pip", "install", "--upgrade", "-r", "requirements-url.txt"]).returncode == 0:
+                    marker.touch()
+                else:
+                    print("Downloader update failed; checking existing local packages.", flush=True)
+            ready = dependency("yt_dlp") and dependency("yt_dlp_ejs")
+            env, runtime = prepare_url_runtime(env)
             if ready and runtime:
                 if "--allow-url-import" not in flags:
                     flags.append("--allow-url-import")
+                print("Authorized URL import ready:", runtime[0], flush=True)
             else:
-                print("URL imports unavailable; ordinary file rendering still works. Check Deno or Node.js 22+.", flush=True)
+                flags = [flag for flag in flags if flag != "--allow-url-import"]
+                print("URL imports unavailable; ordinary file rendering still works. Install Deno 2.3+ or Node.js 22+ and the current bundled downloader dependencies, then run the launcher again.", flush=True)
         if not args:
             marker = ROOT / ".allow-dashboard-auto"
             if marker.is_file() or ask("Allow this private dashboard to automatically clip authorized files you put in inbox?"):

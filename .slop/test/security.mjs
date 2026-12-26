@@ -126,6 +126,8 @@ test('Private publishing reservations prevent duplicate and uncertain retries',a
   await call(e,'assets/'+id+'/finish',{method:'POST',cookie});return id;
  }
  const id=await asset('one.mp4'),second=await asset('two.mp4');
+ e.sql.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('fixture-job-disclosure','owner','job',JSON.stringify({title:'Affiliate fixture',format:'clip',status:'Ready',outputs:[id],media:[{asset_id:id,title:'Original',file:'one.mp4',disclosure:'#Ad'}]}),Date.now(),Date.now());
+
  const prev=globalThis.fetch;let uploads=0;
  globalThis.fetch=async url=>{
   if(String(url).includes('/token'))return Response.json({access_token:'fixture'});
@@ -255,6 +257,8 @@ test('Reviewed publishing: actual visibility, duplicate prevention, uncertain re
  }
 
  const id=await asset('one.mp4'),second=await asset('two.mp4');
+ e.sql.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run('fixture-job-disclosure','owner','job',JSON.stringify({title:'Affiliate fixture',format:'clip',status:'Ready',outputs:[id],media:[{asset_id:id,title:'Original',file:'one.mp4',disclosure:'#Ad'}]}),Date.now(),Date.now());
+
  const prev=globalThis.fetch;let uploads=0;
  globalThis.fetch=async (url,opts)=>{
   if(String(url).includes('/token'))return Response.json({access_token:'fixture'});
@@ -264,22 +268,29 @@ test('Reviewed publishing: actual visibility, duplicate prevention, uncertain re
   }
   throw new Error('Unexpected mock request');
  };
- const upload=(id,confirmed=true)=>call(e,'links/'+link+'/reviewed-publish',{method:'POST',cookie,body:{asset_id:id,title:'Original video',description:'Original context',made_for_kids:false,paid_promotion:true,privacy:'public',confirm:confirmed}});
+ const upload=(id,confirmed=true)=>call(e,'links/'+link+'/reviewed-publish',{method:'POST',cookie,body:{asset_id:id,title:'Original video',description:'Original context\n#Ad',made_for_kids:false,paid_promotion:true,privacy:'public',confirm:confirmed}});
  try{
   assert.equal((await upload(id,false)).status,400);assert.equal(uploads,0);
+  assert.equal((await call(e,'links/'+link+'/reviewed-publish',{method:'POST',cookie,body:{asset_id:id,title:'Original',description:'Missing disclosure',made_for_kids:false,paid_promotion:true,privacy:'private',confirm:true}})).status,400);
+  assert.equal((await call(e,'links/'+link+'/reviewed-publish',{method:'POST',cookie,body:{asset_id:id,title:'Original',description:'#Ad',made_for_kids:false,paid_promotion:false,privacy:'private',confirm:true}})).status,400);
+  assert.equal(uploads,0);
+
   const ok=await upload(id);assert.equal(ok.status,201);const receipt=(await ok.json()).publication;
   assert.equal(receipt.requested_privacy,'public');assert.equal(receipt.privacy,'private');assert.equal(receipt.status,'Uploaded');
   assert.equal(uploads,1);const again=await upload(id);assert.equal(again.status,200);assert.equal((await again.json()).existing,true);assert.equal(uploads,1);
   assert.equal((await upload(second)).status,502);assert.equal((await upload(second)).status,409);assert.equal(uploads,2);
   const history=await (await call(e,'publications',{cookie})).json();assert.deepEqual(new Set(history.map(x=>x.status)),new Set(['Uploaded','Needs check']));
   const workspace=await (await call(e,'workspace',{cookie})).json();assert.equal(workspace.publications.length,2);
+  const catalog=await (await call(e,'review-catalog',{cookie})).json();
+  assert.equal(catalog.remaining,8);assert.deepEqual(new Set(catalog.submissions.map(x=>x.status)),new Set(['Uploaded','Needs check']));assert.ok(catalog.submissions.every(x=>x.channel==='fixture-channel'));
+
  }finally{globalThis.fetch=prev}
 });
 test('Windows update is authenticated and old URL renderers cannot claim upgraded jobs',async()=>{
  const e=env(),[,a]=await signIn(e);
  assert.equal((await call(e,'renderer-update')).status,404);
  const d=await call(e,'renderer-update',{cookie:a});
- assert.equal(d.status,200);assert.match(d.headers.get('content-disposition'),/attachment; filename="SLOP_Update_9.cmd"/);
+ assert.equal(d.status,200);assert.match(d.headers.get('content-disposition'),/attachment; filename="SLOP_Update_10.cmd"/);
  const payload=await d.text();assert.match(payload,/::SLOP_DATA_BEGIN/);assert.ok(payload.length>10000);
  const key=(await (await call(e,'renderer',{method:'POST',cookie:a})).json()).key,headers={authorization:'Bearer '+key};
  await call(e,'agent/heartbeat',{method:'POST',headers,body:{allow_url:true,renderer_version:8}});
@@ -310,4 +321,50 @@ test('Owner OAuth configuration is encrypted, private and uses official redirect
  const start=await call(e,'oauth/google/start',{method:'POST',cookie:a});assert.equal(start.status,200);
  const auth=new URL((await start.json()).url);assert.equal(auth.origin,'https://accounts.google.com');assert.equal(auth.searchParams.get('client_id'),testClient);assert.equal(auth.searchParams.get('redirect_uri'),status.redirect_uri);assert.equal(auth.searchParams.get('code_challenge_method'),'S256');assert.doesNotMatch(auth.href,/fixture-secret/);
  assert.equal((await call(e,'integrations/google',{method:'POST',cookie:a,body})).status,409);
+});
+
+test('Review catalog is private, quota-aware, and restores verified local outputs only',async()=>{
+ const e=env(),[,a]=await signIn(e);const {c:b}=await partner(e,a);
+ const file=Uint8Array.from([0,0,0,20,102,116,121,112,105,115,111,109,0,0,0,0,0,0,0,0]);
+ async function asset(name){
+  const r=await call(e,'assets',{method:'POST',cookie:a,body:{name,mime:'video/mp4',size:file.length,rights:'Original fixture',authorized:true}});
+  assert.equal(r.status,201);const {id}=await r.json();
+  assert.equal((await call(e,'assets/'+id+'/chunk/0',{method:'PUT',cookie:a,raw:true,body:file})).status,200);
+  assert.equal((await call(e,'assets/'+id+'/finish',{method:'POST',cookie:a})).status,200);return id;
+ }
+ const source=await asset('Source recording.mp4'),existing=await asset('First clip.mp4'),second=await asset('Second clip.mp4');
+ const headers={authorization:'Bearer '+(await (await call(e,'renderer',{method:'POST',cookie:a})).json()).key};
+ const r=await call(e,'records/job',{method:'POST',cookie:a,body:{title:'Fixture',format:'clip',source_id:source,rights:'Original fixture',brief:'Test',status:'Queued',retain_audio:'Mute'}});
+ assert.equal(r.status,201,await r.clone().text());const j=await r.json();
+ const first=await (await call(e,'agent/next',{method:'POST',headers,body:{renderer_version:10}})).json();assert.equal(first.job.id,j.id);
+ const folder=j.id+'/'+'d'.repeat(20),fingerprint='e'.repeat(64),media=[{asset_id:existing,title:'First cut',file:'clip-01.mp4',duration:20,description:'Real description',hashtags:'#Shorts'},{asset_id:'',title:'Second cut',file:'clip-02.mp4',duration:20}];
+ const reservation=await call(e,'agent/reserve',{method:'POST',headers,body:{job_id:j.id,claim:first.claim,name:'unfinished.mp4',mime:'video/mp4',size:1024,rights:'Fixture',fingerprint:'f'.repeat(64),authorized:true}});
+ assert.equal(reservation.status,201);const incomplete=(await reservation.json()).id;
+ const finish={job_id:j.id,claim:first.claim,status:'Local ready',outputs:[existing],media,local_count:2,export_folder:folder,export_fingerprint:fingerprint};
+ assert.equal((await call(e,'agent/finish',{method:'POST',headers,body:finish})).status,200);
+ let cat=await (await call(e,'review-catalog',{cookie:a})).json();
+ assert.equal(cat.remaining,10);assert.equal(cat.items.find(x=>x.asset.id===existing).generated,true);assert.equal(cat.items.find(x=>x.asset.id===existing).metadata.description,'Real description');
+ assert.equal(cat.items.find(x=>x.asset.id===source).generated,false);
+ assert.deepEqual((await (await call(e,'review-catalog',{cookie:b})).json()).items,[]);
+ assert.equal((await call(e,'review-catalog')).status,404);
+ assert.equal((await call(e,'jobs/'+j.id+'/retry-review',{method:'POST',cookie:b})).status,404);
+ const retry=await call(e,'jobs/'+j.id+'/retry-review',{method:'POST',cookie:a});assert.equal(retry.status,200,await retry.clone().text());assert.equal((await retry.json()).review_only,true);
+ assert.equal(e.sql.prepare('SELECT COUNT(*) AS n FROM assets WHERE id=?').get(incomplete).n,0);
+ assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{renderer_version:9}})).json()).job,null);
+ assert.equal((await call(e,'assets/'+existing,{method:'DELETE',cookie:a})).status,409);
+ const claim=await (await call(e,'agent/next',{method:'POST',headers,body:{renderer_version:10}})).json();
+ assert.equal(claim.job.review_retry,true);assert.equal(claim.job.export_fingerprint,fingerprint);assert.deepEqual(claim.review_ready,[existing]);assert.equal(claim.job.media[0].asset_id,existing);
+ const done={...finish,claim:claim.claim,status:'Ready',outputs:[existing,second],media:[media[0],{...media[1],asset_id:second}]};
+ assert.equal((await call(e,'agent/finish',{method:'POST',headers,body:{...done,export_fingerprint:'f'.repeat(64)}})).status,409);
+ assert.equal((await call(e,'agent/finish',{method:'POST',headers,body:done})).status,200);
+ const final=await (await call(e,'records/job/'+j.id,{cookie:a})).json();assert.equal(final.status,'Ready');assert.equal(final.review_retry,undefined);assert.deepEqual(final.outputs,[existing,second]);
+ assert.equal((await call(e,'assets/'+second,{method:'DELETE',cookie:a})).status,200);
+ const trimmed=await (await call(e,'records/job/'+j.id,{cookie:a})).json();assert.equal(trimmed.status,'Local ready');assert.deepEqual(trimmed.outputs,[existing]);assert.equal(trimmed.media[1].asset_id,'');assert.equal(trimmed.media[1].file,'clip-02.mp4');assert.equal(trimmed.export_fingerprint,fingerprint);
+ assert.equal((await call(e,'jobs/'+j.id+'/retry-review',{method:'POST',cookie:a})).status,200);
+ const bad=await (await call(e,'agent/next',{method:'POST',headers,body:{renderer_version:10}})).json();
+ assert.equal((await call(e,'agent/finish',{method:'POST',headers,body:{job_id:j.id,claim:bad.claim,status:'Failed',outputs:[],failure:'Local file moved'}})).status,200);
+ const saved=await (await call(e,'records/job/'+j.id,{cookie:a})).json();assert.equal(saved.status,'Local ready');assert.deepEqual(saved.outputs,[existing]);assert.equal(saved.export_folder,folder);assert.equal(saved.media.length,2);assert.equal(saved.failure,'Local file moved');
+ assert.equal((await call(e,'jobs/'+j.id+'/retry-review',{method:'POST',cookie:a})).status,200);
+ assert.equal((await call(e,'jobs/'+j.id+'/cancel',{method:'POST',cookie:a})).status,200);
+ assert.equal((await (await call(e,'records/job/'+j.id,{cookie:a})).json()).status,'Local ready');
 });

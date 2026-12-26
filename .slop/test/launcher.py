@@ -2,6 +2,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
@@ -43,6 +44,42 @@ class LauncherTests(unittest.TestCase):
         with patch.object(launcher, "ffmpeg_environment", return_value=({"PATH": "/test"}, "/test")), patch.object(launcher, "ask") as ask:
             self.assertEqual(launcher.prepare_ffmpeg({}), {"PATH": "/test"})
             ask.assert_not_called()
+
+    def test_ready_runtime_does_not_prompt_to_install(self):
+        env = {"PATH":"/test"}
+        with patch.object(launcher,"supported_runtime",return_value=("deno","/test/deno")),patch.object(launcher,"ask") as ask:
+            self.assertEqual(launcher.prepare_url_runtime(env),(env,("deno","/test/deno")))
+            ask.assert_not_called()
+
+    def test_url_dependencies_upgrade_only_once_and_flags_are_truthful(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d)
+            venv=root/".venv"
+            python=venv/("Scripts/python.exe" if os.name=="nt" else "bin/python")
+            python.parent.mkdir(parents=True)
+            python.touch()
+            (venv/"slop-captions-ready").touch()
+            models=root/"models/speech";models.mkdir(parents=True)
+            for name in ("model.bin","config.json","tokenizer.json"):(models/name).touch()
+            (root/".allow-url-import").touch()
+            env={"PATH":"/test"}
+            calls=[]
+            def run(args,**kwargs):
+                calls.append(args)
+                return types.SimpleNamespace(returncode=0)
+            with patch.object(launcher,"ROOT",root),patch.object(launcher,"prepare_ffmpeg",return_value=env),patch.object(launcher,"prepare_url_runtime",return_value=(env,("deno","/test/deno"))),patch.object(launcher.subprocess,"run",side_effect=run):
+                self.assertEqual(launcher.main(["--once"]),0)
+                self.assertEqual(launcher.main(["--once"]),0)
+                installs=[args for args in calls if "--upgrade" in args]
+                self.assertEqual(len(installs),1)
+                self.assertTrue((venv/"slop-url-ready-v10").exists())
+                agent_calls=[args for args in calls if "agent.py" in args]
+                self.assertEqual(len(agent_calls),2)
+                self.assertTrue(all("--allow-url-import" in args for args in agent_calls))
+            with patch.object(launcher,"ROOT",root),patch.object(launcher,"prepare_ffmpeg",return_value=env),patch.object(launcher,"prepare_url_runtime",return_value=(env,None)),patch.object(launcher.subprocess,"run",side_effect=run):
+                calls.clear()
+                self.assertEqual(launcher.main(["--once","--allow-url-import"]),0)
+                self.assertNotIn("--allow-url-import",calls[-1])
 
     def test_actual_ffmpeg(self):
         import shutil

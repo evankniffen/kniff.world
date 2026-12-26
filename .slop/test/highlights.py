@@ -56,4 +56,60 @@ class TestHighlights(unittest.TestCase):
    self.assertEqual(result,(True,'stable face-aware crop'))
    self.assertAlmostEqual(slop.verify_video(tgt),3,places=1)
    self.assertTrue(tgt.stat().st_size>20000)
+
+ def test_low_confidence_and_nested_cues(self):
+  intro=[(0,7,'Hey everyone welcome back to my channel and thanks for watching!'),(7.1,15,'Please subscribe before we start because it supports this channel.')]
+  clips=highlights.select(20,16,6,intro)
+  self.assertEqual(len(clips),1)
+  self.assertIsNone(clips[0].score)
+  self.assertIn('review',clips[0].reason.lower())
+  malformed=[(0,5,'A regular source cue.'),(1,2,'Short nested.'),(4,8,'A regular source cue.'),(float('nan'),4,'Invalid.')]
+  self.assertEqual(len(highlights.normalize_cues(malformed,8)),3)
+  self.assertTrue(all(0<=c.start<8 and c.start+c.length<=8.001 for c in highlights.select(8,7,2,malformed)))
+ def test_word_slice_and_strict_srt_metadata(self):
+  c=clipper.TimedCues()
+  c.append_group([SimpleNamespace(start=0,end=.4,word=' Outside'),SimpleNamespace(start=.4,end=.9,word=' Inside'),SimpleNamespace(start=.9,end=1.2,word=' correctly.'),SimpleNamespace(start=1.2,end=1.7,word=' Later')])
+  c.append((1.1,4,'Coarse subtitle with following speech'))
+  trimmed=clipper.slice_cues(c,.4,.8,strict=True)
+  self.assertEqual([t for _,_,t in trimmed],['Inside correctly.'])
+  self.assertEqual(len(trimmed.groups),1)
+  self.assertTrue(all(.4<=a<b<=1.2+.001 for a,b,_ in trimmed.groups[0]))
+  with tempfile.TemporaryDirectory() as d:
+   f=pathlib.Path(d)/'captions.ass'
+   self.assertTrue(clipper.ass_file(f,trimmed,.4,.8,'Bold','',''))
+   content=f.read_text()
+   self.assertIn('Inside',content)
+   self.assertNotIn('Outside',content)
+   self.assertNotIn('Later',content)
+   self.assertNotIn('Coarse',content)
+   # Relative timeline respects the trim offsets.
+   relative=clipper.slice_cues(c,.4,.8,relative=True,strict=True)
+   self.assertAlmostEqual(relative.groups[0][0][0],0,places=5)
+ def test_srt_parser_and_long_subtitles(self):
+  with tempfile.TemporaryDirectory() as d:
+   path=pathlib.Path(d)/'test.srt'
+   path.write_text('1\n00:00:00,100 --> 00:00:01,500\n<i>Recording &amp; review.</i>\n\n2\n00:00:00,200 --> 00:00:02,000\nRecording & review.\n\n3\nmalformed --> time\nInvalid\n\n4\n00:00:03,000 --> 00:00:02,000\nReversed\n')
+   self.assertEqual(slop.transcript(path),[(.1,2.,'Recording & review.')])
+   f=path.with_suffix('.ass')
+   text='Practice speaking slowly and review your delivery before moving on to the next speaking challenge. Keep the final sentence visible.'
+   self.assertTrue(clipper.ass_file(f,[(0,8,text)],0,8,'Clean','',''))
+   events=[line.rsplit(',,',1)[1] for line in f.read_text().splitlines() if line.startswith('Dialogue:')]
+   self.assertTrue(all(x.count(r'\N')<=1 for x in events))
+   self.assertIn('visible.',events[-1])
+ def test_silent_source_no_speech_model_requirement(self):
+  with tempfile.TemporaryDirectory() as d:
+   d=pathlib.Path(d)
+   src=d/'original.mp4'
+   subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','testsrc2=s=360x640:r=24:d=4','-c:v','libx264','-threads','2',src],check=True)
+   job={'title':'Silent original','format':'clip','rights':{'basis':'owned','commercial_use':True,'evidence':'Synthetic test footage'},'monetization':'none','source':src.name,'caption_mode':'Auto speech','max_clips':1,'clip_seconds':3,'crop':'Fit','retain_audio':True}
+   with patch.object(clipper,'transcribe',side_effect=AssertionError('No model needed without an audio stream')):
+    ident=slop.do_render(job,d,d/'out')
+   result=json.loads((d/'out'/ident/'render_manifest.json').read_text())['video_outputs']
+   self.assertEqual(len(result),1)
+   self.assertFalse(result[0]['captions'])
+   self.assertIsNone(result[0]['score'])
+   self.assertAlmostEqual(result[0]['duration'],3,places=1)
+   self.assertEqual(result[0]['hashtags'],'#Shorts')
+   out=d/'out'/ident/result[0]['file']
+   self.assertFalse(slop.probe_media(out)[1])
 if __name__=='__main__':unittest.main()

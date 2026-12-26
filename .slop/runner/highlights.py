@@ -17,7 +17,26 @@ _COMPLETE=re.compile(r"[.!?][\"'”’)]*$")
 
 def words(text): return _WORD.findall(text.lower())
 def terms(text): return frozenset(w for w in words(text) if len(w)>2 and w not in _STOP)
-def tidy(text): return " ".join(str(text).split())
+def tidy(text): return " ".join(str(text or "").split())
+
+def normalize_cues(cues,duration):
+    """Discard invalid timestamps and collapse overlapping verbatim subtitle repeats."""
+    clean=[]
+    for a,b,t in cues:
+        try:a,b=float(a),float(b)
+        except (TypeError,ValueError):continue
+        if not math.isfinite(a) or not math.isfinite(b):continue
+        a=max(0.,a);b=min(duration,b);t=tidy(t)
+        if b>a and t:clean.append((a,b,t))
+    clean.sort(key=lambda c:(c[0],c[1]))
+    out=[]
+    for a,b,t in clean:
+        # Some caption feeds repeat or extend the same line with overlapping times.
+        # Repeated non-overlapping speech is genuine source content; leave it intact.
+        if out and out[-1][1] > a and out[-1][2].casefold()==t.casefold():
+            prev=out[-1];out[-1]=(prev[0],max(prev[1],b),prev[2]);continue
+        out.append((a,b,t))
+    return out
 
 @dataclass(frozen=True)
 class Sentence:
@@ -45,7 +64,12 @@ def sentences(cues):
         text=tidy(text)
         if not text:continue
         if working and (a-end>.8 or b-start>16):
-            flush(bool(_COMPLETE.search(working[-1])) or a-end>.8)
+            # A pause alone does not prove a sentence is finished. For
+            # punctuation-free ASR accept only a substantive natural stop
+            # that does not end on a connective or dangling article.
+            previous=tidy(" ".join(working))
+            natural_stop=(a-end>=1.1 and len(words(previous))>=7 and not _END_DEPENDENT.search(previous))
+            flush(bool(_COMPLETE.search(working[-1])) or natural_stop)
         if not working:start=a;end=b
         else:end=max(end,b)
         working.append(text)
@@ -75,15 +99,7 @@ def select(duration,target,count,cues,mode='Highlights'):
     duration=float(duration);target=min(float(target),duration)
     if duration<=0 or target<=0 or count<=0:return []
     if mode=='Sequential' or not cues:return sequential(duration,target,count,cues)
-    # Normalize malformed or out-of-range caption cues. Durations are finite.
-    clean=[]
-    for a,b,t in cues:
-        try:a,b=float(a),float(b)
-        except (TypeError,ValueError):continue
-        if not math.isfinite(a) or not math.isfinite(b):continue
-        a=max(0,a);b=min(duration,b)
-        if b>a and tidy(t):clean.append((a,b,tidy(t)))
-    clean.sort(key=lambda x:(x[0],x[1]))
+    clean=normalize_cues(cues,duration)
     if not clean:return sequential(duration,target,count)
     units=sentences(clean)
     if not units:return sequential(duration,target,count)
@@ -95,7 +111,10 @@ def select(duration,target,count,cues,mode='Highlights'):
             result.append(Highlight(s.start,s.length,None,'Short fixed-length edit.',title_for(text),text,terms(text)))
         return result
     min_len=max(6.,target*.56)
-    unit_ends=[s.end for s in units]
+    # Overlapping supplied cues can have nested ends; use a monotone search
+    # envelope so bisect never chooses an impossible endpoint.
+    unit_ends=[]
+    for s in units:unit_ends.append(max(s.end,unit_ends[-1] if unit_ends else 0.))
     # Do not bridge long dead-air gaps or separate scenes just to reach target duration.
     next_cut=[len(units)-1]*len(units)
     stop=len(units)-1
@@ -118,7 +137,12 @@ def select(duration,target,count,cues,mode='Highlights'):
         indices={first,last,*range(max(first,last-2),last+1),min(last,near)}
         for k in sorted(indices):
             part=units[i:k+1]
-            end=min(max_end,part[-1].end+.18,units[k+1].start if k+1<len(units) else duration)
+            # A nested cue must not truncate an earlier spoken unit. Only
+            # use the next sentence as an upper bound when it starts after
+            # the selected content ends.
+            unit_end=unit_ends[k]
+            next_start=units[k+1].start if k+1<len(units) else duration
+            end=min(max_end,unit_end+.18,max(unit_end,next_start))
             length=end-start
             if length<4:continue
             txt=tidy(' '.join(x.text for x in part))
@@ -133,14 +157,24 @@ def select(duration,target,count,cues,mode='Highlights'):
             flow=min(1.,len(tok)/max(1,length)/2.4)
             opener=part[0].text
             hook=bool(_HOOK.search(opener[:180]) or '?' in opener or re.search(r'\b\d+(?:\.\d+)?\b',opener))
-            payoff=bool(_PAYOFF.search(' '.join(s.text for s in part[1:] or part)) or (len(part)>=2 and part[-1].complete and not part[-1].text.endswith('?')))
+            response=' '.join(s.text for s in part[1:])
+            response_words=words(response)
+            explicit_payoff=bool(_PAYOFF.search(response or opener))
+            # A question is useful as a setup only if there is enough
+            # following speech for a response; a rhetorical phrase ending
+            # in a lone question is not a completed payoff.
+            answered=bool('?' in opener and len(response_words)>=6 and part[-1].complete and not part[-1].text.endswith('?'))
+            related=bool(terms(opener)&terms(response))
+            payoff=explicit_payoff or answered or (len(response_words)>=7 and related and part[-1].complete and not part[-1].text.endswith('?'))
             dependent=bool(_DEPENDENT.search(opener))
             intro=bool(_INTRO.search(opener))
+            outro=any(_INTRO.search(s.text) for s in part[1:])
+            open_question=part[-1].text.endswith('?') and not (len(part)==1 and explicit_payoff)
             complete=part[-1].complete and not _END_DEPENDENT.search(part[-1].text)
             fillers=len(_FILLER.findall(txt))/max(1,len(tok))
             novelty=len(key)/max(1,len(tok))
             fit=min(1.,length/max(1,target*.78))
-            score=round(22*density+12*flow+12*min(1,novelty/.45)+10*fit+14*hook+13*payoff+13*complete+4*(not dependent)-16*dependent-28*intro-10*(not complete)-min(12,85*fillers)-10*(part[-1].text.endswith('?') and not payoff))
+            score=round(22*density+12*flow+12*min(1,novelty/.45)+10*fit+14*hook+13*payoff+13*complete+4*(not dependent)-16*dependent-30*intro-16*outro-14*(not complete)-min(12,85*fillers)-12*open_question)
             score=max(0,min(100,score))
             reasons=[]
             if hook:reasons.append('clear opening hook')
@@ -148,16 +182,23 @@ def select(duration,target,count,cues,mode='Highlights'):
             if complete:reasons.append('complete ending')
             if density>=.75:reasons.append('continuous speech')
             if dependent:reasons.append('context-dependent opening')
-            if intro:reasons.append('intro/outro language')
+            if intro or outro:reasons.append('intro/outro language')
+            if open_question:reasons.append('unanswered question')
             candidates.append(Highlight(round(start,3),round(length,3),score,', '.join(reasons) or 'speech and vocabulary signals',title_for(opener),txt,key))
     # Distinct topics and disjoint time intervals. Material must be good enough rather than padding to quota.
     selected=[]
     for c in sorted(candidates,key=lambda c:(-(c.score or 0),-c.length,c.start)):
-        if (c.score or 0)<55 and selected:continue
+        if (c.score or 0)<55:continue
         if any(c.start<q.start+q.length-.005 and q.start<c.start+c.length-.005 for q in selected):continue
         if any(min(len(c.terms),len(q.terms))>=5 and similarity(c.terms,q.terms)>=.72 for q in selected):continue
         selected.append(c)
         if len(selected)>=count:break
     if selected:return sorted(selected,key=lambda c:c.start)
-    # Boundary-free caption source. Preserve usefulness without inventing confidence.
-    return sequential(duration,target,count)
+    # When speech exists but no candidate clears the editorial bar, return
+    # one honestly labeled review candidate rather than filling the quota
+    # with introductions, filler or passages cut mid-sentence.
+    if candidates:
+        c=max(candidates,key=lambda c:(c.score or 0,-c.start))
+        return [Highlight(c.start,c.length,None,'Low editorial confidence; review manually before posting.',c.title,c.transcript,c.terms)]
+    first=sequential(duration,target,1)
+    return [Highlight(c.start,c.length,None,'No complete speech moment found; sequential fallback for review.',c.title,c.transcript,c.terms) for c in first]

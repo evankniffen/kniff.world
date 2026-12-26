@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import {client} from '../ui.mjs';
 import {clientScript} from '../client-bundle.mjs';
 import {runInThisContext} from 'node:vm';
-assert.equal(clientScript,'('+client.toString()+')();','Generated browser script must match source.');
+const source='('+client.toString()+')();';
+if(process.env.SLOP_UI_SOURCE!=='1')assert.equal(clientScript,source,'Generated browser script must match source.');
 const handlers={},calls=[];
 const el={innerHTML:''},mc={innerHTML:'',querySelectorAll:()=>[]},modal={open:false,addEventListener(){},showModal(){this.open=true},close(){this.open=false},setAttribute(){},removeAttribute(){}},notice={className:'',textContent:''};
 const elements={app:el,modal,'modal-content':mc,notice};
@@ -17,12 +18,24 @@ fixture.deliverable=[];fixture.commerce={actual:{net:700,settledIncome:1000,sett
 globalThis.document=doc;globalThis.window={scrollTo(){}};globalThis.location={href:'https://kniff.world/slop',assign(){}};
 globalThis.history={replaceState(){}};
 const savedTimeout=globalThis.setTimeout;globalThis.setTimeout=()=>0;
-globalThis.fetch=async url=>{calls.push(url);if(url.endsWith('/workspace'))return Response.json(fixture);
+const catalog={items:[],remaining:10,submissions:[]},published=[];
+globalThis.fetch=async(url,opts={})=>{calls.push(url);if(url.endsWith('/workspace'))return Response.json(fixture);
+ if(url.endsWith('/review-catalog'))return Response.json(catalog);
+ if(url.endsWith('/reviewed-publish')){
+  const account=url.split('/').at(-2),body=JSON.parse(opts.body),channel=fixture.links.find(x=>x.id===account).channel;
+  published.push({account,...body});
+  if(account==='account-a'&&body.asset_id==='clip-b'){
+   catalog.submissions.push({asset_id:body.asset_id,channel,status:'Needs check',video_id:''});catalog.remaining--;
+   return Response.json({error:'Provider response uncertain.'},{status:502});
+  }
+  const publication={title:body.title,asset_id:body.asset_id,channel,status:'Uploaded',video_id:'testreceipt',privacy:'private',requested_privacy:body.privacy,account,upload_status:'uploaded'};
+  catalog.submissions.push(publication);catalog.remaining--;return Response.json({publication,existing:false});
+ }
  if(url.includes('/production?rev='))return Response.json({unchanged:true,revision:'rev1'});
  if(url.includes('/records/job/'))return Response.json({id:'b'.repeat(64),title:'Rendered',export_folder:'safe/path',media:[]});
  throw Error('Unexpected request: '+url)};
 try{
- runInThisContext(clientScript);await new Promise(setImmediate);
+ runInThisContext(process.env.SLOP_UI_SOURCE==='1'?source:clientScript);await new Promise(setImmediate);
  assert.match(el.innerHTML,/Renderer online/);assert.match(el.innerHTML,/Encoding clip 1\/2/);assert.match(el.innerHTML,/51%/);assert.match(el.innerHTML,/&lt;script&gt;footage/);assert.doesNotMatch(el.innerHTML,/<script>footage/);
  const click=async(action,id,kind)=>handlers.click({target:{closest:()=>({dataset:{action,id,kind},disabled:false})}});
  await click('url-clips');assert.match(mc.innerHTML,/Clip a YouTube link/);assert.match(mc.innerHTML,/name="url"/);assert.match(mc.innerHTML,/Generate clips/);modal.close();
@@ -39,6 +52,70 @@ try{
  await click('deal-plan','u1');assert.match(mc.innerHTML,/Create deliverables/);modal.close();
  await click('go','ledger');assert.match(el.innerHTML,/Net settled cash/);assert.match(el.innerHTML,/\$7.00/);
  await click('ledger-import');assert.match(mc.innerHTML,/USD cents/);modal.close();
- assert.equal(calls.filter(x=>x.endsWith('/workspace')).length,1);
- console.log('UI SMOKE PASS: initial production, progress, escaped names, automation, batch selection, output dialog and revision polling.');
+ assert.equal(calls.filter(x=>x.endsWith('/workspace')).length,2);
+ // Review center integration: ready output catalog is refreshed, raw source
+ // excluded by default, no multiple video loads, approved metadata survives
+ // switching clips, prior asset/account pairs are excluded, and an uncertain
+ // second response stops the third until a new explicit confirmation.
+ const asset=(id,name)=>({id,name,mime:'video/mp4',size:1000000,state:'ready'});
+ catalog.items=[
+  {asset:asset('clip-a','a.mp4'),metadata:{title:'Clip <A>',post_caption:'Actual caption #fixture',duration:23,score:82,rendition:'Cloud review copy'},generated:true,job_id:'job-a'},
+  {asset:asset('clip-b','b.mp4'),metadata:{title:'Clip B',caption:'Original description',hashtags:'#fixture'},generated:true,job_id:'job-a'},
+  {asset:asset('clip-c','c.mp4'),metadata:{title:'Clip C',post_caption:'Third description',disclosure:'Sponsored content'},generated:true,job_id:'job-b'},
+  {asset:asset('raw','raw source.mp4'),metadata:null,generated:false,job_id:''}
+ ];
+ catalog.remaining=3;
+ catalog.submissions=[{asset_id:'clip-a',channel:'channel-a',status:'Uploaded',video_id:'priorreceipt'}];
+ fixture.links=[
+  {id:'account-a',channel:'channel-a',provider:'youtube',title:'Channel A'},
+  {id:'account-b',channel:'channel-b',provider:'youtube',title:'Channel B'}
+ ];
+ fixture.me.youtube=true;
+ await click('review-publish');
+ assert.match(mc.innerHTML,/3 rendered clips/);
+ assert.match(mc.innerHTML,/1 other uploaded video/);
+ assert.doesNotMatch(mc.innerHTML,/raw source.mp4/);
+ assert.equal((mc.innerHTML.match(/<video /g)||[]).length,1);
+ assert.match(mc.innerHTML,/Clip &lt;A&gt;/);assert.match(mc.innerHTML,/Actual caption #fixture/);
+ assert.match(mc.innerHTML,/Previous account attempts/);
+ assert.match(mc.innerHTML,/Channel A/);assert.match(mc.innerHTML,/Include other uploaded videos/);
+ assert.match(mc.innerHTML,/review-submit[^>]+disabled/);
+ await click('review-toggle-media');assert.match(mc.innerHTML,/raw source.mp4/);
+ await click('review-toggle-media');assert.doesNotMatch(mc.innerHTML,/raw source.mp4/);
+ handlers.input({target:{name:'review_title',value:'Edited A'}});
+ await click('review-approve-next');
+ assert.match(mc.innerHTML,/Clip 2 of 3/);assert.match(mc.innerHTML,/Original description\s+#fixture/);
+ handlers.input({target:{name:'review_description',value:'Edited caption B #authorized'}});
+ await click('review-approve-next');assert.match(mc.innerHTML,/Clip 3 of 3/);assert.match(mc.innerHTML,/Sponsored content\s+Third description/);assert.match(mc.innerHTML,/name="review_paid" checked/);
+ await click('review-open','clip-b');assert.match(mc.innerHTML,/Edited caption B #authorized/);
+ await click('review-open','clip-a');assert.match(mc.innerHTML,/value="Edited A"/);
+ handlers.change({target:{name:'review_account',value:'account-a',checked:true}});
+ handlers.change({target:{name:'review_account',value:'account-b',checked:true}});
+ handlers.change({target:{name:'review_privacy',value:'public'}});
+ handlers.change({target:{name:'review_audience',value:'no'}});
+ handlers.change({target:{name:'review_confirm',checked:true}});
+ await click('review-open','clip-b');
+ assert.match(mc.innerHTML,/2 approved · 3 new submissions · 1 prior attempt excluded · 3 remaining/);
+ assert.doesNotMatch(mc.innerHTML,/review-submit[^>]+disabled/);
+ const testSubmit=async()=>{
+  const original=globalThis.FormData;globalThis.FormData=class{};
+  const button={disabled:false},error={textContent:''},progress={textContent:''};
+  const f={dataset:{form:'review-publish'},querySelector:s=>s==='button[type=submit]'?button:s==='#form-error'?error:progress,querySelectorAll:()=>[button]};
+  try{await handlers.submit({target:f,preventDefault(){}})}finally{globalThis.FormData=original}
+  return error.textContent
+ };
+ assert.equal(await testSubmit(),'');
+ assert.equal(published.length,2);
+ assert.equal(published[0].account,'account-b');assert.equal(published[0].asset_id,'clip-a');assert.equal(published[0].title,'Edited A');
+ assert.equal(published[1].account,'account-a');assert.equal(published[1].description,'Edited caption B #authorized');
+ assert.match(mc.innerHTML,/1 confirmed; batch stopped/);assert.match(mc.innerHTML,/Needs check/);
+ assert.match(mc.innerHTML,/1 new submission · 3 prior attempts excluded · 1 remaining/);
+ assert.match(mc.innerHTML,/review-submit[^>]+disabled/);
+ handlers.change({target:{name:'review_confirm',checked:true}});
+ assert.equal(await testSubmit(),'');
+ assert.equal(published.length,3);assert.equal(published[2].account,'account-b');assert.equal(published[2].asset_id,'clip-b');
+ assert.match(mc.innerHTML,/2 confirmed upload receipts/);assert.match(mc.innerHTML,/private \(requested public\)/);
+ assert.match(mc.innerHTML,/0 new submissions · 4 prior attempts excluded · 0 remaining/);
+ await click('review-publish','raw','asset');assert.match(mc.innerHTML,/raw source.mp4/);assert.match(mc.innerHTML,/Manual upload/);modal.close();
+ console.log('UI SMOKE PASS: production, automation, commerce, review navigation, draft editing, exact destination plan, quota, uncertain batch hold, explicit resume and provider receipts.');
 }finally{globalThis.setTimeout=savedTimeout}

@@ -2,7 +2,7 @@
 """Local free renderer. No remote code execution; only structured production jobs."""
 import argparse, getpass, json, os, pathlib, re, tempfile, time, urllib.request, urllib.error, urllib.parse, hashlib, uuid, secrets, threading, contextlib
 from slop import do_render, load
-RENDERER_VERSION=9
+RENDERER_VERSION=10
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 class APIError(RuntimeError):
@@ -35,13 +35,13 @@ class API:
             except (OSError,urllib.error.URLError,json.JSONDecodeError) as e:
                 if not retry or attempt==2:raise RuntimeError('Renderer connection interrupted.') from e
             time.sleep(1.5*(2**attempt))
-    def upload(self,path,rights,jid,claim,checkpoint):
+    def upload(self,path,rights,jid,claim,checkpoint,logical_name=None):
         kinds={'.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.mp4':'video/mp4','.webm':'video/webm'}
         mime=kinds.get(path.suffix.lower())
         if not mime:return None
         size=path.stat().st_size
         with path.open('rb') as f:fingerprint=hashlib.file_digest(f,'sha256').hexdigest()
-        r=self.request('reserve','POST',{'name':path.name,'mime':mime,'size':size,'rights':rights[:1800],'authorized':True,'job_id':jid,'claim':claim,'fingerprint':fingerprint},retry=True)
+        r=self.request('reserve','POST',{'name':logical_name or path.name,'mime':mime,'size':size,'rights':rights[:1800],'authorized':True,'job_id':jid,'claim':claim,'fingerprint':fingerprint},retry=True)
         aid=r['id'];chunk=r['chunkSize']
         if r.get('state')=='ready':return aid
         present=set(r.get('present',[]))
@@ -142,6 +142,78 @@ def scan_inbox(inbox,cache,settle_seconds=5):
             paths[ident]=p;items.append({'id':ident,'name':p.name[:180],'size':info.st_size,'has_srt':has_srt})
     return paths,items
 
+def manifest_targets(folder,manifest,format):
+    targets=[]
+    names=set()
+    files=manifest.get('files')
+    if not isinstance(files,list) or not files or len(files)>150:
+        raise ValueError('Local export manifest has an invalid file inventory.')
+    for item in files:
+        name=item.get('name') if isinstance(item,dict) else None
+        if not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',name) or name in ('.','..') or name in names:
+            raise ValueError('Local export manifest has invalid or duplicate filenames.')
+        names.add(name)
+        path=folder/name
+        if path.suffix.lower() not in ('.mp4','.webm','.jpg','.jpeg','.png'):continue
+        if format=='promo' and path.suffix.lower()!='.mp4':continue
+        targets.append(path)
+    if not targets or len(targets)>25:raise ValueError('Local export has no valid review targets.')
+    return targets
+
+def review_export(exports,j,checkpoint):
+    """Verify the exact existing export; never use URL/source acquisition on a review retry."""
+    jid=j['id'];relative=j.get('export_folder','')
+    if exports is None or not isinstance(relative,str) or not re.fullmatch(re.escape(jid)+r'/[a-f0-9]{20}',relative):
+        raise ValueError('Existing local export reference is missing. Restore the original exports folder before syncing.')
+    exports=pathlib.Path(exports).resolve();folder=exports.joinpath(*relative.split('/'))
+    if not folder.is_dir() or folder.is_symlink() or folder.parent.is_symlink() or folder.resolve()!=folder:
+        raise ValueError('Existing local export folder is unavailable. Restore it on this renderer and retry cloud review.')
+    mpath=folder/'render_manifest.json'
+    if not mpath.is_file() or mpath.is_symlink() or mpath.stat().st_size>2*1024*1024:
+        raise ValueError('Original local export manifest is missing or invalid. Restore it before retrying cloud review.')
+    data=mpath.read_bytes();fingerprint=hashlib.sha256(data).hexdigest()
+    if j.get('export_fingerprint') and j['export_fingerprint']!=fingerprint:
+        raise ValueError('Original export manifest fingerprint does not match. Restore the verified export; no new source was imported.')
+    try:manifest=json.loads(data)
+    except (UnicodeError,ValueError):raise ValueError('Original export manifest is unreadable.') from None
+    if not isinstance(manifest,dict) or manifest.get('id')!=folder.name or manifest.get('job',{}).get('format')!=j['format']:
+        raise ValueError('Original local export identity does not match this job.')
+    targets=manifest_targets(folder,manifest,j['format'])
+    prior=j.get('media')
+    if not isinstance(prior,list) or not all(isinstance(m,dict) for m in prior) or [m.get('file') for m in prior]!=[p.name for p in targets] or j.get('local_count')!=len(targets):
+        raise ValueError('Original export does not match the previous review inventory.')
+    # Validate all files, including caption and copy sidecars. Hash by chunk to
+    # bound memory and observe cancellation while reading large local exports.
+    for i,item in enumerate(manifest['files']):
+        checkpoint('Verifying local export '+str(i+1)+'/'+str(len(manifest['files'])),2+int(70*i/len(manifest['files'])))
+        path=folder/item['name']
+        if path.is_symlink() or not path.is_file() or path.resolve()!=path or path.stat().st_size!=item.get('bytes') or not re.fullmatch('[a-f0-9]{64}',str(item.get('sha256',''))):
+            raise ValueError('An original export file is missing or changed. Restore the verified files and retry cloud review.')
+        h=hashlib.sha256();before=path.stat()
+        with path.open('rb') as f:
+            while chunk:=f.read(4*1024*1024):
+                h.update(chunk);checkpoint()
+        after=path.stat()
+        if h.hexdigest()!=item['sha256'] or (before.st_size,before.st_mtime_ns)!=(after.st_size,after.st_mtime_ns):
+            raise ValueError('An original export file failed its integrity check. Restore the verified files and retry cloud review.')
+    return folder,manifest,fingerprint
+
+def verified_review_source(path,folder,manifest,checkpoint):
+    # Stage an immutable private snapshot of a missing review target and
+    # verify its bytes again immediately before encoding/uploading it.
+    item=next(m for m in manifest['files'] if m['name']==path.name)
+    staged=folder/'verified'/path.name
+    staged.parent.mkdir(exist_ok=True)
+    h=hashlib.sha256()
+    if path.is_symlink() or path.resolve()!=path:
+        raise ValueError('Local review source was replaced; restore the original export.')
+    with path.open('rb') as src,staged.open('xb') as dst:
+        while chunk:=src.read(4*1024*1024):
+            h.update(chunk);dst.write(chunk);checkpoint()
+    if staged.stat().st_size!=item['bytes'] or h.hexdigest()!=item['sha256']:
+        raise ValueError('Local review source changed after verification; restore the original export.')
+    return staged
+
 def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_url=False):
     requested=secrets.token_hex(32)
     payload=api.request('next','POST',{'claim':requested,'accept_url':bool(allow_url),'renderer_version':RENDERER_VERSION},retry=True)
@@ -150,7 +222,12 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
     claim=payload['claim'];jid=j['id'];uploaded=[];media=[];count=0;relative=''
     if device:device.begin(jid,claim)
     check=device.checkpoint if device else (lambda *_:None)
-    finishing=False;source_stamp=None;verified_source=None
+    finishing=False;source_stamp=None;verified_source=None;fingerprint=''
+    review_retry=j.get('review_retry') is True
+    ready_ids=set(payload.get('review_ready',[])) if review_retry else set()
+    prior_media=[{**m,'asset_id':m.get('asset_id','') if m.get('asset_id') in ready_ids else '',
+                   'rendition':m.get('rendition','') if m.get('asset_id') in ready_ids else ''} for m in j.get('media',[]) if isinstance(m,dict)] if review_retry else []
+    prior_assets=list(dict.fromkeys(m['asset_id'] for m in prior_media if m['asset_id']))
     try:
         if j['format'] not in ('carousel','promo','clip') or not re.fullmatch(r'[a-f0-9-]{36,64}',jid):raise ValueError('Unsupported job.')
         with tempfile.TemporaryDirectory(prefix='slop-render-') as work:
@@ -158,66 +235,67 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
             job={'title':j['title'],'format':j['format'],'rights':{'basis':'licensed','commercial_use':True,'evidence':j['rights']},'monetization':j['monetization'],'offer_id':j.get('offer_id',''),'disclosure':j.get('disclosure',''),'caption':j.get('brief','')}
             for field in ('affiliate_url','product_tag','product_id','affiliate_id','ugc_id'):
                 if j.get(field):job[field]=j[field]
-            if j['format']=='clip':
-                if j.get('youtube_url'):
-                    if not allow_url:raise ValueError('URL imports are not enabled on this renderer.')
-                    import url_import
-                    source,title=url_import.retrieve(j['youtube_url'],base,check)
-                    job['title']=title
-                    job['source_url']=j['youtube_url']
-                elif j.get('local_source_id'):
-                    source=(local_paths or {}).get(j['local_source_id'])
-                    if not source or source.is_symlink() or not source.is_file():raise ValueError('Local source not available on this renderer.')
-                    # Confirm the bytes we are going to consume are still the registered input.
-                    before=source.stat();source_stamp=(before.st_size,before.st_mtime_ns)
-                    hash=hashlib.sha256()
-                    with source.open('rb') as f:
-                        while chunk:=f.read(4*1024*1024):hash.update(chunk);check()
-                    after=source.stat()
-                    if hash.hexdigest()!=j['local_source_id'] or source_stamp!=(after.st_size,after.st_mtime_ns):raise ValueError('Local source changed. Refresh the inbox and queue again.')
-                    verified_source=hash.hexdigest()
-                    side=source.with_suffix('.srt')
-                    if side.is_file() and not side.is_symlink() and j.get('caption_mode')!='Off':job['captions_srt']=str(side.resolve())
-                else:
-                    a=payload.get('source')
-                    if not a:raise ValueError('Missing authorized source.')
-                    ext={'video/mp4':'.mp4','video/webm':'.webm'}.get(a['mime'])
-                    if not ext:raise ValueError('Clip source must be video.')
-                    source=base/('source'+ext)
-                    source.write_bytes(api.request('assets/'+a['id']+'/file',binary=True))
-                job.update(source=str(source.resolve()) if j.get('local_source_id') else source.name,clip_seconds=j['clip_seconds'],max_clips=j['max_clips'],retain_audio=j['retain_audio']=='Retain authorized audio')
-                for name in ('caption_mode','crop','caption_style','selection','hook','trim_start','trim_end'):
-                    if j.get(name):job[name]=j[name]
-                if model_path:job['model_path']=str(model_path.resolve())
-                if j.get('subtitle_text') and j.get('caption_mode')!='Off':
-                    side=base/'provided.srt';side.write_text(j['subtitle_text'],encoding='utf-8');job['captions_srt']=side.name
+            if review_retry:
+                folder,manifest,fingerprint=review_export(exports,j,check)
+                result=folder.name
+                job['title']=j['title']
             else:
-                slides=[]
-                for line in j.get('slides','').splitlines():
-                    if line.strip():
-                        heading,_,body=line.partition('|');slides.append({'heading':heading.strip(),'body':body.strip()})
-                if j.get('product_asset_id'):
-                    photo=payload.get('photo')
-                    if not photo:raise ValueError('Approved product photo is no longer available.')
-                    ext={'image/png':'.png','image/jpeg':'.jpg'}.get(photo['mime'])
-                    if not ext:raise ValueError('Product photo must be JPEG or PNG.')
-                    p=base/('approved-product'+ext);p.write_bytes(api.request('assets/'+photo['id']+'/file',binary=True))
-                    if slides:slides[0]['image']=p.name
-                job['slides']=slides
-            out=exports/jid if exports else base/'output'
-            result=do_render(job,base,out,checkpoint=check,recover=True,verified_source=verified_source)
-            if source_stamp:
-                after=source.stat()
-                if source_stamp!=(after.st_size,after.st_mtime_ns):raise ValueError('Source changed during rendering; export not uploaded. Queue the stable file again.')
-            folder=out/result
-            manifest=load(folder/'render_manifest.json')
+                if j['format']=='clip':
+                    if j.get('youtube_url'):
+                        if not allow_url:raise ValueError('URL imports are not enabled on this renderer.')
+                        import url_import
+                        source,title=url_import.retrieve(j['youtube_url'],base,check)
+                        job['title']=title
+                        job['source_url']=j['youtube_url']
+                    elif j.get('local_source_id'):
+                        source=(local_paths or {}).get(j['local_source_id'])
+                        if not source or source.is_symlink() or not source.is_file():raise ValueError('Local source not available on this renderer.')
+                        # Confirm the bytes we are going to consume are still the registered input.
+                        before=source.stat();source_stamp=(before.st_size,before.st_mtime_ns)
+                        hash=hashlib.sha256()
+                        with source.open('rb') as f:
+                            while chunk:=f.read(4*1024*1024):hash.update(chunk);check()
+                        after=source.stat()
+                        if hash.hexdigest()!=j['local_source_id'] or source_stamp!=(after.st_size,after.st_mtime_ns):raise ValueError('Local source changed. Refresh the inbox and queue again.')
+                        verified_source=hash.hexdigest()
+                        side=source.with_suffix('.srt')
+                        if side.is_file() and not side.is_symlink() and j.get('caption_mode')!='Off':job['captions_srt']=str(side.resolve())
+                    else:
+                        a=payload.get('source')
+                        if not a:raise ValueError('Missing authorized source.')
+                        ext={'video/mp4':'.mp4','video/webm':'.webm'}.get(a['mime'])
+                        if not ext:raise ValueError('Clip source must be video.')
+                        source=base/('source'+ext)
+                        source.write_bytes(api.request('assets/'+a['id']+'/file',binary=True))
+                    job.update(source=str(source.resolve()) if j.get('local_source_id') else source.name,clip_seconds=j['clip_seconds'],max_clips=j['max_clips'],retain_audio=j['retain_audio']=='Retain authorized audio')
+                    for name in ('caption_mode','crop','caption_style','selection','hook','trim_start','trim_end'):
+                        if j.get(name):job[name]=j[name]
+                    if model_path:job['model_path']=str(model_path.resolve())
+                    if j.get('subtitle_text') and j.get('caption_mode')!='Off':
+                        side=base/'provided.srt';side.write_text(j['subtitle_text'],encoding='utf-8');job['captions_srt']=side.name
+                else:
+                    slides=[]
+                    for line in j.get('slides','').splitlines():
+                        if line.strip():
+                            heading,_,body=line.partition('|');slides.append({'heading':heading.strip(),'body':body.strip()})
+                    if j.get('product_asset_id'):
+                        photo=payload.get('photo')
+                        if not photo:raise ValueError('Approved product photo is no longer available.')
+                        ext={'image/png':'.png','image/jpeg':'.jpg'}.get(photo['mime'])
+                        if not ext:raise ValueError('Product photo must be JPEG or PNG.')
+                        p=base/('approved-product'+ext);p.write_bytes(api.request('assets/'+photo['id']+'/file',binary=True))
+                        if slides:slides[0]['image']=p.name
+                    job['slides']=slides
+                out=exports/jid if exports else base/'output'
+                result=do_render(job,base,out,checkpoint=check,recover=True,verified_source=verified_source)
+                if source_stamp:
+                    after=source.stat()
+                    if source_stamp!=(after.st_size,after.st_mtime_ns):raise ValueError('Source changed during rendering; export not uploaded. Queue the stable file again.')
+                folder=out/result
+                manifest=load(folder/'render_manifest.json')
+                fingerprint=hashlib.sha256((folder/'render_manifest.json').read_bytes()).hexdigest()
             metadata={m['file']:m for m in manifest['video_outputs']}
-            targets=[]
-            for info in manifest['files']:
-                path=folder/pathlib.Path(info['name']).name
-                if path.suffix.lower() not in ('.mp4','.webm','.jpg','.jpeg','.png'):continue
-                if j['format']=='promo' and path.suffix.lower()!='.mp4':continue
-                targets.append(path)
+            targets=manifest_targets(folder,manifest,j['format'])
             count=len(targets)
             if exports:relative=jid+'/'+result
             warning=''
@@ -225,31 +303,38 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
             # if necessary. The full 1080×1920 master remains in exports.
             cloud_free=int(payload.get('storage',{}).get('available',40*1024*1024))
             cloud_limit=int(payload.get('storage',{}).get('fileLimit',16*1024*1024))
+            missing=sum(not m.get('asset_id') for m in prior_media) if review_retry else len(targets)
             for i,path in enumerate(targets):
                 check('Saving output '+str(i+1)+'/'+str(count),85+int(12*i/max(1,count)))
-                aid=None;rendition=''
-                if j.get('export_mode')!='Local only' and not warning:
+                previous=prior_media[i] if review_retry else None
+                aid=previous['asset_id'] or None if previous else None
+                rendition=previous.get('rendition','') if aid and previous else ''
+                if not aid and j.get('export_mode')!='Local only' and not warning:
                     try:
-                        upload_path=path
+                        upload_path=verified_review_source(path,base,manifest,check) if review_retry else path
                         if path.suffix.lower() in ('.mp4','.webm'):
                             import review_copy
-                            budget=min(cloud_limit,cloud_free//max(1,count-i),review_copy.MAX_COPY)
-                            upload_path,rendition=review_copy.make(path,base,budget,lambda:check('Preparing review copy '+str(i+1)+'/'+str(count),85+int(12*i/max(1,count))))
-                        aid=api.upload(upload_path,'Rendered from authorized job '+jid+'. Source evidence: '+j['rights'],jid,claim,check)
+                            budget=min(cloud_limit,cloud_free//max(1,missing),review_copy.MAX_COPY)
+                            upload_path,rendition=review_copy.make(upload_path,base,budget,lambda:check('Preparing review copy '+str(i+1)+'/'+str(count),85+int(12*i/max(1,count))))
+                        aid=api.upload(upload_path,'Rendered from authorized job '+jid+'. Source evidence: '+j['rights'],jid,claim,check,logical_name=path.name if not review_retry or j.get('export_fingerprint') else upload_path.name)
                         if aid:cloud_free=max(0,cloud_free-upload_path.stat().st_size)
                     except LeaseEnded:raise
                     except Exception as e:
                         if isinstance(e,APIError) and e.status in (404,409) and 'lease' in str(e).lower():raise LeaseEnded(str(e))
                         if not exports:raise
                         warning='Cloud upload stopped: '+str(e)[:400]+'. All rendered files are retained locally.'
+                if not previous or not previous.get('asset_id'):missing-=1
                 if aid:uploaded.append(aid)
+                if previous:
+                    media.append({**previous,'asset_id':aid or '', 'rendition':rendition if aid else ''})
+                    continue
                 info=metadata.get(path.name,{})
                 media.append({'asset_id':aid or '', 'title':info.get('title',path.stem)[:160],
                     'caption':info.get('caption',j.get('brief',''))[:4000],'disclosure':j.get('disclosure',''),'duration':info.get('duration',0),
                     'score':info.get('score'),'reason':info.get('reason','')[:240],'framing':info.get('framing','')[:120], 'description':info.get('description','')[:1000], 'hashtags':info.get('hashtags','')[:300], 'post_caption':info.get('post_caption','')[:4000], 'file':path.name[:100], 'rendition':rendition if aid else ''})
             state='Ready' if count and count==len(uploaded) else 'Local ready' if count and exports else 'Failed'
             check('Finalizing',99);finishing=True
-            api.request('finish','POST',{'job_id':jid,'claim':claim,'status':state,'outputs':uploaded,'local_count':count if exports else 0,'export_folder':relative,'media':media,'failure':warning,'source_title':job['title'] if j.get('youtube_url') else ''},retry=True)
+            api.request('finish','POST',{'job_id':jid,'claim':claim,'status':state,'outputs':uploaded,'local_count':count if exports else 0,'export_folder':relative,'media':media,'failure':warning,'source_title':job['title'] if j.get('youtube_url') else '', 'export_fingerprint':fingerprint if exports else ''},retry=True)
         print('Completed job:',jid,state,'local folder:',relative,flush=True)
     except LeaseEnded as e:print('Stopped:',jid,str(e),flush=True)
     except Exception as e:
@@ -257,12 +342,28 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
         if not finishing:
             try:
                 check()
-                api.request('finish','POST',{'job_id':jid,'claim':claim,'status':'Failed','outputs':uploaded,'failure':str(e)[:950]},retry=True)
+                failure={'job_id':jid,'claim':claim,'status':'Failed','outputs':uploaded,'failure':str(e)[:950]}
+                if review_retry:
+                    # No source reacquisition when local evidence cannot be verified.
+                    failure.update(outputs=prior_assets,media=prior_media,local_count=j.get('local_count',0),
+                                   export_folder=j.get('export_folder',''),export_fingerprint=j.get('export_fingerprint',''))
+                api.request('finish','POST',failure,retry=True)
             except Exception:print('Connection or lease ended; server will recover an interrupted job.',flush=True)
-        else:print('Finish response uncertain; local export is safe. Automatic lease recovery will reuse it.',flush=True)
+        else:print('Finish response uncertain; local export is safe. Automatic lease recovery can verify and reuse the matching local output.',flush=True)
     finally:
         if device:device.end()
     return True
+
+def renderer_key():
+    stored=os.environ.get('SLOP_AGENT_KEY')
+    if stored:
+        if not re.fullmatch('[a-f0-9]{64}',stored.strip()):
+            raise ValueError('The configured renderer key is invalid. Copy the current key from Renderer settings.')
+        return stored.strip()
+    while True:
+        key=getpass.getpass('Renderer key (paste here; typing is hidden, then press Enter): ').strip()
+        if re.fullmatch('[a-f0-9]{64}',key):return key
+        print('Expected a 64-character renderer key. Copy your existing renderer key from the dashboard and try again.',flush=True)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--url',default='https://kniff.world/slop');p.add_argument('--once',action='store_true');p.add_argument('--interval',type=int,default=20);p.add_argument('--local-test',action='store_true')
@@ -277,7 +378,7 @@ def main():
     p.add_argument('--auto-captions',choices=['Auto speech','Off'],default='Auto speech')
     p.add_argument('--auto-retain-audio',action='store_true',help='Confirm all embedded audio in auto-queued files is authorized.')
     p.add_argument('--auto-description',default='Original footage or authorized campaign excerpt; review before publishing.')
-    args=p.parse_args();key=os.environ.get('SLOP_AGENT_KEY') or getpass.getpass('Renderer key: ')
+    args=p.parse_args();key=renderer_key()
     api=API(args.url,key,args.local_test);cache={}
     exports=args.exports.resolve();inbox=args.inbox.resolve()
     if exports==inbox or inbox in exports.parents or exports in inbox.parents:raise ValueError('Inbox and exports must be separate folders.')
@@ -320,7 +421,14 @@ def main():
                     if args.once:return
                     if not worked:time.sleep(max(15,args.interval))
                 except Exception as e:
-                    print('Renderer connection error:',str(e)[:200],flush=True)
+                    if isinstance(e,APIError) and e.status in (401,404):
+                        print('Renderer authorization rejected. Check your existing key in Renderer settings or reconnect with its current key.',flush=True)
+                        if args.once:raise
+                        return
+                    if isinstance(e,APIError) and e.status==403:
+                        print('Renderer API blocked or forbidden. Check the private renderer endpoint and Cloudflare permissions; retrying connection without bypassing access checks.',flush=True)
+                    else:
+                        print('Renderer connection error:',str(e)[:200],flush=True)
                     if args.once:raise
                     time.sleep(max(30,args.interval))
         except KeyboardInterrupt:print('Renderer stopped.')

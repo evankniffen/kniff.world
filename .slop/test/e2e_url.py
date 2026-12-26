@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory() as tmp:
   assert url=='https://www.youtube.com/watch?v=aBcDEf123_4'
   check('Importing authorized video',1)
   source=folder/'source.mp4'
-  subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','testsrc2=s=640x360:r=24:d=7','-c:v','libx264','-threads','2','-pix_fmt','yuv420p',source],check=True)
+  subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','testsrc2=s=640x360:r=24:d=7','-f','lavfi','-i','anullsrc=r=16000:cl=mono','-shortest','-c:a','aac','-c:v','libx264','-threads','2','-pix_fmt','yuv420p',source],check=True)
   return source,'Original URL fixture'
  cues=[(.1,2.8,'Recording practice improves presentation confidence.'),(3.1,5.8,'Review one speaking technique at a time.')]
  with patch.object(url_import,'retrieve',side_effect=fixture),patch.object(clipper,'transcribe',return_value=cues):
@@ -31,8 +31,24 @@ with tempfile.TemporaryDirectory() as tmp:
  assert all(m['asset_id'] and m['rendition'] for m in result['media']),result
  assert result['title']=='Original URL fixture'
  assert result['media'] and all(m['description'] and m['hashtags'] and m['post_caption'] for m in result['media']),result
+ assert any('Recording practice' in m['description'] for m in result['media']),result
+ assert any('speaking technique' in m['description'] for m in result['media']),result
  folder=exports/result['export_folder']
  for m in result['media']:
   assert (folder/m['file']).exists()
+  assert (folder/pathlib.Path(m['file']).with_suffix('.srt')).exists()
   assert '#Shorts' in (folder/pathlib.Path(m['file']).with_suffix('.txt')).read_text()
- print('URL E2E PASS: canonical link → authorized fixture acquisition → real clips → per-clip metadata/exports. No actual external video retrieved.')
+ assert len(result['export_fingerprint'])==64
+ before={m['file']:m['asset_id'] for m in result['media']}
+ first=result['media'][0]
+ # Simulate freeing cloud storage. The local master and all metadata persist.
+ assert api('assets/'+first['asset_id'],'DELETE')['ok']
+ partial=api('records/job/'+queued['id']);assert partial['status']=='Local ready'
+ assert api('jobs/'+queued['id']+'/retry-review','POST',{})['review_only']
+ with patch.object(url_import,'retrieve',side_effect=AssertionError('Review restore must not download')),patch.object(agent,'do_render',side_effect=AssertionError('Review restore must not re-render')):
+  assert agent.process(agent.API(base+'/slop',key,True),exports,{},None,None,False)
+ restored=api('records/job/'+queued['id']);assert restored['status']=='Ready',restored
+ assert restored['export_fingerprint']==result['export_fingerprint']
+ assert {m['file']:m['asset_id'] for m in restored['media']}==before
+ catalog=api('review-catalog');assert all(any(x['asset']['id']==aid and x['generated'] for x in catalog['items']) for aid in before.values())
+ print('URL E2E PASS: canonical link → authorized fixture → real FFmpeg clips → metadata → cloud copy deletion → verified missing-only restoration (no source download/render) → review catalog. No actual external video retrieved.')

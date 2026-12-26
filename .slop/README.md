@@ -226,11 +226,11 @@ Posts and YouTube Studio. Receipts report last provider-confirmed visibility,
 upload state and video ID, not a guarantee of public availability or monetization.
 The renderer preserves originals; no paid service is used by these changes.
 
-### Windows renderer update (V9)
+### Windows renderer update (V10)
 
 On Production or Renderer settings, select **Download Windows update**. Close
 the existing renderer window before double-clicking the downloaded
-`SLOP_Update_9.cmd`. The self-contained patch includes the reviewed
+`SLOP_Update_10.cmd`. The self-contained patch includes the reviewed
 Python files and Windows launcher, checks their SHA-256 hashes, verifies Python syntax, acquires the
 existing export-folder lock, backs up prior files, and rolls back if replacing
 a file fails. The standard Downloads extraction path is detected; a folder
@@ -240,7 +240,7 @@ Windows registry PATH and known WinGet FFmpeg package locations, verifies both
 FFmpeg and ffprobe, and offers an interactive WinGet install only if necessary.
 It never modifies system PATH. The launcher starts again and
 prompts for the existing renderer key. There is no remote command-execution
-or remote installation channel. The dashboard identifies version 9 by
+or remote installation channel. The dashboard identifies version 10 by
 heartbeat; URL jobs wait for version 8 instead of being claimed by older
 URL renderers. Ordinary file rendering remains compatible.
 
@@ -255,3 +255,23 @@ App credentials cannot be replaced while any YouTube authorization or pending
 OAuth flow exists. The user must still authorize individual social accounts.
 Other tracked platforms remain export-only until their real official
 developer access and supported publishing integrations are available.
+
+
+### V10 clip review and recovery
+
+Production now has a generated-video review catalog; unedited source uploads
+are not selected by default. The catalog uses the actual workspace upload
+allowance and prior provider submission reservations. Each clip must be
+reviewed before the selected account/clip pairs are submitted. Other platforms
+remain manual unless an official, authorized publishing integration is configured.
+
+A `Local ready` job with an existing export can restore missing private review
+copies on a V10 renderer. It verifies the local manifest and all file hashes,
+retains previously available copies, and does not download or render the source
+again. Newly generated exports include a server-bound manifest fingerprint.
+If a local export has been moved or modified, restore the original files before
+retrying. Removing a private review copy frees cloud space without deleting
+the local master; its completed job remains available for restoration. The
+40 MiB workspace / 16 MiB per-file cloud limits continue to apply (local exports
+are not subject to those cloud limits). Existing V8+ URL renderers can still
+accept normal URL jobs; review-only restoration requires V10.
