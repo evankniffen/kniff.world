@@ -239,3 +239,38 @@ test('Owner URL intake canonicalizes video links, deduplicates settings, and pro
  assert.equal(result.title,out.source_title);assert.equal(result.media[0].post_caption,out.media[0].post_caption);assert.equal(result.media[0].hashtags,'#Shorts #example');
  assert.equal((await call(e,'records/job/'+j.item.id,{cookie:b})).status,404);
 });
+
+test('Reviewed publishing: actual visibility, duplicate prevention, uncertain receipt',async()=>{
+ const e=env(),[,cookie]=await signIn(e);e.GOOGLE_CLIENT_ID='fixture';e.GOOGLE_CLIENT_SECRET='fixture';e.OAUTH_ENCRYPTION_KEY='d'.repeat(64);
+ const iv=crypto.getRandomValues(new Uint8Array(12)),link='fixture-link',enc=new TextEncoder();
+ const k=await crypto.subtle.importKey('raw',Uint8Array.from(e.OAUTH_ENCRYPTION_KEY.match(/../g),s=>parseInt(s,16)),{name:'AES-GCM'},false,['encrypt']);
+ const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(link)},k,enc.encode(JSON.stringify({refresh_token:'fixture'})));
+ e.sql.prepare('INSERT INTO oauth_links VALUES(?,?,?,?,?,?,?,?)').run(link,'owner','youtube','fixture-channel','Test channel',Buffer.from(iv).toString('base64'),Buffer.from(ct).toString('base64'),Date.now());
+ async function asset(name){
+  const bytes=Uint8Array.from([0,0,0,20,102,116,121,112,105,115,111,109,0,0,0,0,0,0,0,0]);
+  const r=await call(e,'assets',{method:'POST',cookie,body:{name,mime:'video/mp4',size:bytes.length,rights:'Original fixture',authorized:true}});const {id}=await r.json();
+  await call(e,'assets/'+id+'/chunk/0',{method:'PUT',cookie,raw:true,body:bytes});
+  await call(e,'assets/'+id+'/finish',{method:'POST',cookie});return id;
+ }
+
+ const id=await asset('one.mp4'),second=await asset('two.mp4');
+ const prev=globalThis.fetch;let uploads=0;
+ globalThis.fetch=async (url,opts)=>{
+  if(String(url).includes('/token'))return Response.json({access_token:'fixture'});
+  if(String(url).includes('/upload/')){
+   uploads++;const body=await opts.body.text();assert.match(body,/"privacyStatus":"public"/);assert.match(body,/"hasPaidProductPlacement":true/);
+   return uploads===1?Response.json({id:'abcdefghijk',snippet:{channelId:'fixture-channel'},status:{privacyStatus:'private',uploadStatus:'uploaded'}}):new Response('quota',{status:429});
+  }
+  throw new Error('Unexpected mock request');
+ };
+ const upload=(id,confirmed=true)=>call(e,'links/'+link+'/reviewed-publish',{method:'POST',cookie,body:{asset_id:id,title:'Original video',description:'Original context',made_for_kids:false,paid_promotion:true,privacy:'public',confirm:confirmed}});
+ try{
+  assert.equal((await upload(id,false)).status,400);assert.equal(uploads,0);
+  const ok=await upload(id);assert.equal(ok.status,201);const receipt=(await ok.json()).publication;
+  assert.equal(receipt.requested_privacy,'public');assert.equal(receipt.privacy,'private');assert.equal(receipt.status,'Uploaded');
+  assert.equal(uploads,1);const again=await upload(id);assert.equal(again.status,200);assert.equal((await again.json()).existing,true);assert.equal(uploads,1);
+  assert.equal((await upload(second)).status,502);assert.equal((await upload(second)).status,409);assert.equal(uploads,2);
+  const history=await (await call(e,'publications',{cookie})).json();assert.deepEqual(new Set(history.map(x=>x.status)),new Set(['Uploaded','Needs check']));
+  const workspace=await (await call(e,'workspace',{cookie})).json();assert.equal(workspace.publications.length,2);
+ }finally{globalThis.fetch=prev}
+});

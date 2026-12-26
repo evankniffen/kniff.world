@@ -220,11 +220,22 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
             count=len(targets)
             if exports:relative=jid+'/'+result
             warning=''
+            # A cloud review copy is the same edited content, encoded compactly
+            # if necessary. The full 1080×1920 master remains in exports.
+            cloud_free=int(payload.get('storage',{}).get('available',40*1024*1024))
+            cloud_limit=int(payload.get('storage',{}).get('fileLimit',16*1024*1024))
             for i,path in enumerate(targets):
                 check('Saving output '+str(i+1)+'/'+str(count),85+int(12*i/max(1,count)))
-                aid=None
+                aid=None;rendition=''
                 if j.get('export_mode')!='Local only' and not warning:
-                    try:aid=api.upload(path,'Rendered from authorized job '+jid+'. Source evidence: '+j['rights'],jid,claim,check)
+                    try:
+                        upload_path=path
+                        if path.suffix.lower() in ('.mp4','.webm'):
+                            import review_copy
+                            budget=min(cloud_limit,cloud_free//max(1,count-i),review_copy.MAX_COPY)
+                            upload_path,rendition=review_copy.make(path,base,budget,lambda:check('Preparing review copy '+str(i+1)+'/'+str(count),85+int(12*i/max(1,count))))
+                        aid=api.upload(upload_path,'Rendered from authorized job '+jid+'. Source evidence: '+j['rights'],jid,claim,check)
+                        if aid:cloud_free=max(0,cloud_free-upload_path.stat().st_size)
                     except LeaseEnded:raise
                     except Exception as e:
                         if isinstance(e,APIError) and e.status in (404,409) and 'lease' in str(e).lower():raise LeaseEnded(str(e))
@@ -234,7 +245,7 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
                 info=metadata.get(path.name,{})
                 media.append({'asset_id':aid or '', 'title':info.get('title',path.stem)[:160],
                     'caption':info.get('caption',j.get('brief',''))[:4000],'disclosure':j.get('disclosure',''),'duration':info.get('duration',0),
-                    'score':info.get('score'),'reason':info.get('reason','')[:240],'framing':info.get('framing','')[:120], 'description':info.get('description','')[:1000], 'hashtags':info.get('hashtags','')[:300], 'post_caption':info.get('post_caption','')[:4000], 'file':path.name[:100]})
+                    'score':info.get('score'),'reason':info.get('reason','')[:240],'framing':info.get('framing','')[:120], 'description':info.get('description','')[:1000], 'hashtags':info.get('hashtags','')[:300], 'post_caption':info.get('post_caption','')[:4000], 'file':path.name[:100], 'rendition':rendition if aid else ''})
             state='Ready' if count and count==len(uploaded) else 'Local ready' if count and exports else 'Failed'
             check('Finalizing',99);finishing=True
             api.request('finish','POST',{'job_id':jid,'claim':claim,'status':state,'outputs':uploaded,'local_count':count if exports else 0,'export_folder':relative,'media':media,'failure':warning,'source_title':job['title'] if j.get('youtube_url') else ''},retry=True)

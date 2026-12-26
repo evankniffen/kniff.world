@@ -23,6 +23,7 @@ class Tests(unittest.TestCase):
     self_test=self.opts['match_filter']({'duration':20,'availability':'public'},incomplete=False)
     assert self_test is None and download and url==VALID and self.opts['noplaylist']
     pathlib.Path(self.opts['outtmpl'].replace('%(ext)s','mp4')).write_bytes(b'123456789012')
+    pathlib.Path(self.opts['outtmpl'].replace('%(ext)s','f137.mp4')).write_bytes(b'temporary rendition')
     return {'title':'Own recording','duration':20,'availability':'public'}
   with tempfile.TemporaryDirectory() as d,patch.dict(sys.modules,{'yt_dlp':types.SimpleNamespace(YoutubeDL=Mock),'yt_dlp.utils':types.SimpleNamespace(DownloadError=RuntimeError)}),patch.object(url_import.shutil,'which',return_value='deno'):
    url_import.cli(VALID,d)

@@ -28,6 +28,7 @@ try{
  await click('url-clips');assert.match(mc.innerHTML,/Clip a YouTube link/);assert.match(mc.innerHTML,/name="url"/);assert.match(mc.innerHTML,/Generate clips/);modal.close();
  await click('automation');assert.match(mc.innerHTML,/Automatic inbox clipping/);assert.match(mc.innerHTML,/Owned/);assert.match(mc.innerHTML,/name="audio_authorized"/);modal.close();
  await click('batch','all-local');assert.match(mc.innerHTML,/Select first 12/);assert.match(mc.innerHTML,/name="source"[^>]+checked/);modal.close();
+ await click('review-publish','b'.repeat(64));assert.match(mc.innerHTML,/Review &amp; publish|Review & publish/);assert.match(mc.innerHTML,/No cloud review videos yet/);modal.close();
  await click('job-outputs','b'.repeat(64));assert.match(mc.innerHTML,/safe\/path/);modal.close();
  handlers.visibilitychange();await new Promise(setImmediate);
  assert.ok(calls.includes('/slop/api/production?rev=rev1'));

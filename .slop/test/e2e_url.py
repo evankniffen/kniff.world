@@ -14,7 +14,7 @@ def api(path,method='GET',data=None):
  return json.loads(op.open(req).read())
 key=api('renderer','POST',{})['key']
 test_url='https://youtu.be/aBcDEf123_4'
-queued=api('url-clips','POST',{'url':test_url,'settings':{'clip_seconds':3,'max_clips':2,'crop':'Fit with blur','retain_audio':'Mute'}})['item']
+queued=api('url-clips','POST',{'url':test_url,'settings':{'clip_seconds':3,'max_clips':2,'crop':'Fit with blur','retain_audio':'Mute','export_mode':'Cloud and local'}})['item']
 with tempfile.TemporaryDirectory() as tmp:
  root=pathlib.Path(tmp);exports=root/'exports';exports.mkdir()
  def fixture(url,folder,check):
@@ -27,7 +27,8 @@ with tempfile.TemporaryDirectory() as tmp:
  with patch.object(url_import,'retrieve',side_effect=fixture),patch.object(clipper,'transcribe',return_value=cues):
   assert agent.process(agent.API(base+'/slop',key,True),exports,{},None,None,True)
  result=api('records/job/'+queued['id'])
- assert result['status']=='Local ready',result
+ assert result['status']=='Ready',result
+ assert all(m['asset_id'] and m['rendition'] for m in result['media']),result
  assert result['title']=='Original URL fixture'
  assert result['media'] and all(m['description'] and m['hashtags'] and m['post_caption'] for m in result['media']),result
  folder=exports/result['export_folder']

@@ -196,3 +196,32 @@ Each rendered clip has a separate publishing text file and CSV fields for
 description, hashtags and caption; output details allow copying these directly.
 All public posting remains separate. No external YouTube video was downloaded
 as part of the offline synthetic-source tests.
+
+### Review-to-publish (V7)
+
+Choose **Cloud and local** for video jobs (the default for URL clipping).
+Full-quality exports stay on the renderer; when the free cloud quota permits, each
+edited clip is uploaded as-is or compressed to a private, bounded review copy.
+The exact cloud copy shown in Review & publish is the file sent to the platform.
+If the cloud quota is too small, the local master is retained. Remove unneeded
+cloud media to reclaim space, or upload a finished MP4.
+
+The Production queue exposes **Retry for review** for failed URL jobs. Update the
+renderer first (agent.py, url_import.py, review_copy.py) and restart it. This
+retries the existing job, not a second duplicate. Imports choose up-to-720p
+renditions within size bounds and distinguish access rejection, unavailable
+rendition, and download/merge errors. Availability isn't guaranteed. The opt-in
+owner-only URL import remains restricted to authorized individual YouTube
+videos, no sign-in or restriction bypass.
+
+**Review & publish** shows actual preview videos, titles, descriptions, hashtags,
+paid promotion, and authorized YouTube accounts. Approve clips and destinations,
+choose actual intended visibility and audience, then confirm a batch of at most
+10 video/account pairs (10 submissions per workspace/day including older private
+uploads). YouTube OAuth needs the existing server-side GOOGLE_CLIENT_ID,
+GOOGLE_CLIENT_SECRET and OAUTH_ENCRYPTION_KEY configuration and an authorized
+channel. Other tracked accounts offer copy/save and profile links only.
+The server never retries ambiguous publishing responses automatically; check
+Posts and YouTube Studio. Receipts report last provider-confirmed visibility,
+upload state and video ID, not a guarantee of public availability or monetization.
+The renderer preserves originals; no paid service is used by these changes.

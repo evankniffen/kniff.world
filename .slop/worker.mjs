@@ -197,7 +197,8 @@ async function production(e,u,recover=true){
 }
 async function workspace(e,u){
  const [p,stats,assets,links,uploads,rows,team,invites]=await Promise.all([production(e,u),get(e,'SELECT COALESCE(SUM(size),0) used FROM assets WHERE owner=?',u.id),all(e,'SELECT id,name,mime,size,rights,state,created FROM assets WHERE owner=? ORDER BY created DESC LIMIT 200',u.id),all(e,'SELECT id,provider,channel,title,updated FROM oauth_links WHERE owner=?',u.id),all(e,'SELECT channel,asset,state,video_id,updated FROM private_uploads WHERE owner=? ORDER BY updated DESC LIMIT 200',u.id),all(e,"SELECT * FROM records WHERE owner=? AND kind!='job' ORDER BY updated DESC LIMIT 1000",u.id),u.role==='owner'?all(e,"SELECT id,name,created,disabled FROM users WHERE role='member' ORDER BY created DESC LIMIT 500"):[],u.role==='owner'?all(e,'SELECT hash AS id,name,used,created,expires FROM invites ORDER BY created DESC LIMIT 100'):[]]);
- const out={...p,me:{...u,storage:{used:stats.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK},youtube:googleReady(e)},assets:assets.map(publicAsset),links,privateUploads:uploads,members:team,invites,channel:[],campaign:[],partner:[],post:[],ledger:[],product:[],affiliate:[],ugc:[],deliverable:[]};
+ const publications=(await all(e,"SELECT * FROM records WHERE owner=? AND kind='publication' ORDER BY updated DESC LIMIT 200",u.id)).map(record);
+ const out={...p,publications,me:{...u,storage:{used:stats.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK},youtube:googleReady(e)},assets:assets.map(publicAsset),links,privateUploads:uploads,members:team,invites,channel:[],campaign:[],partner:[],post:[],ledger:[],product:[],affiliate:[],ugc:[],deliverable:[]};
  for(const r of rows)if(Array.isArray(out[r.kind]))out[r.kind].push(record(r));
  out.commerce=commerceSummary(out);return out;
 }
@@ -208,6 +209,11 @@ async function jobAction(req,e,u,id,action){
  if(action==='cancel'){
   const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Canceled','$.stage','Canceled','$.progress',0),'$.agent_claim'),updated=? WHERE id=? AND owner=? AND json_extract(payload,'$.status') IN ('Queued','Rendering')",clock(),id,u.id);
   if(!changes(r))fail('Job is no longer cancelable.',409);await write(e,'DELETE FROM agent_claims WHERE job=? AND owner=?',id,u.id);return json({ok:true})
+ }
+ if(action==='retry-review'){
+  if(!j.youtube_url)fail('Select a failed URL import.',409);
+  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage','Waiting for renderer','$.progress',0,'$.attempts',0,'$.failure','','$.export_mode','Cloud and local'),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
+  if(!changes(r))fail('Job cannot be retried in its current state.',409);return json({ok:true});
  }
  if(action==='retry'){
   const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage','Waiting','$.progress',0,'$.attempts',0,'$.failure',''),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
@@ -354,7 +360,7 @@ async function queueURL(req,e,u){
    brief:typeof settings.brief==='string'&&settings.brief.trim()?str(settings.brief,1000):'Authorized video excerpt',
    clip_seconds:settings.clip_seconds??35,max_clips:settings.max_clips??5,caption_mode:'Auto speech',
    crop:settings.crop??'Smart reframe',caption_style:settings.caption_style??'Bold',selection:'Highlights',
-   retain_audio:settings.retain_audio??'Retain authorized audio',export_mode:settings.export_mode??'Local only',monetization:'none'
+   retain_audio:settings.retain_audio??'Retain authorized audio',export_mode:settings.export_mode??'Cloud and local',monetization:'none'
  },null,true);
  data.stage='Waiting for URL-enabled renderer';
  const jobId=await digest(u.id+':youtube:'+JSON.stringify(data));
@@ -469,6 +475,8 @@ async function publishPrivate(req,e,user,id){
  const x=await smallJSON(req),title=str(x.title,100,true),description=str(x.description||'',4000),a=await ownedAsset(e,user,str(x.asset_id,64,true));
  if(a.state!=='ready'||!a.mime.startsWith('video/'))fail('Select an uploaded video.');
  if(x.confirm!==true||typeof x.made_for_kids!=='boolean')fail('Explicit upload and audience confirmation required.');
+ const reviewed=await get(e,"SELECT id FROM records WHERE owner=? AND kind='publication' AND json_extract(payload,'$.channel')=? AND json_extract(payload,'$.asset_id')=?",user.id,link.channel,a.id);
+ if(reviewed)fail('This video/account has an existing reviewed submission. Check publishing history.',409);
  const prior=await get(e,'SELECT * FROM private_uploads WHERE owner=? AND channel=? AND asset=?',user.id,link.channel,a.id);
  if(prior?.state==='private')return json({id:prior.video_id,url:'https://www.youtube.com/watch?v='+encodeURIComponent(prior.video_id),privacy:'private',existing:true});
  if(prior)fail('An earlier upload may have reached YouTube. Check Studio; automatic retry is blocked.',409);
@@ -480,7 +488,7 @@ async function publishPrivate(req,e,user,id){
  parts.push(enc.encode('\r\n--'+boundary+'--\r\n'));
  // Reserve the exact asset/channel pair before contacting the provider. Local 10/day guard,
  // in addition to provider quota; no account cycling, blind retries or public posting.
- const reserved=await write(e,"INSERT INTO private_uploads SELECT ?,?,?,'sending',NULL,? WHERE (SELECT COUNT(*) FROM private_uploads WHERE owner=? AND updated>?)<10 ON CONFLICT(owner,channel,asset) DO NOTHING",user.id,link.channel,a.id,clock(),user.id,clock()-DAY);
+ const reserved=await write(e,"INSERT INTO private_uploads SELECT ?,?,?,'sending',NULL,? WHERE ((SELECT COUNT(*) FROM private_uploads WHERE owner=? AND updated>?)+(SELECT COUNT(*) FROM records WHERE owner=? AND kind='publication' AND created>?))<10 AND NOT EXISTS(SELECT 1 FROM records WHERE owner=? AND kind='publication' AND json_extract(payload,'$.channel')=? AND json_extract(payload,'$.asset_id')=?) ON CONFLICT(owner,channel,asset) DO NOTHING",user.id,link.channel,a.id,clock(),user.id,clock()-DAY,user.id,clock()-DAY,user.id,link.channel,a.id);
  if(!changes(reserved))fail('Already attempted or workspace daily private-upload limit reached.',409);
  try{
   const res=await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=multipart&part=snippet,status&notifySubscribers=false',{method:'POST',headers:{authorization:'Bearer '+t.access_token,'content-type':'multipart/related; boundary='+boundary},body:new Blob(parts)});
@@ -491,6 +499,52 @@ async function publishPrivate(req,e,user,id){
  }catch(err){
   await write(e,"UPDATE private_uploads SET state='uncertain',updated=? WHERE owner=? AND channel=? AND asset=?",clock(),user.id,link.channel,a.id);
   fail('Upload did not complete cleanly. Check YouTube Studio before any further attempt.',502);
+ }
+}
+// Reviewed, explicit user-triggered delivery. Public visibility is never
+// inferred from the requested visibility or from a successful HTTP code alone.
+async function publishReviewed(req,e,user,id){
+ if(!googleReady(e))fail('Connect YouTube after its OAuth application is configured.',503);
+ const link=await get(e,"SELECT * FROM oauth_links WHERE owner=? AND id=? AND provider='youtube'",user.id,id);if(!link)fail('Not found.',404);
+ const x=await smallJSON(req,10000),asset=await ownedAsset(e,user,str(x.asset_id,64,true)),title=str(x.title,100,true),description=str(x.description||'',4000);
+ if(asset.state!=='ready'||!asset.mime.startsWith('video/'))fail('Select a ready review video.');
+ if(x.confirm!==true||typeof x.made_for_kids!=='boolean'||typeof x.paid_promotion!=='boolean'||!['public','unlisted','private'].includes(x.privacy))fail('Review the clip, select visibility, audience and promotion status.');
+ const key=await digest(user.id+':reviewed-publish:'+link.channel+':'+asset.id);
+ const prior=await get(e,"SELECT * FROM records WHERE id=? AND owner=? AND kind='publication'",key,user.id);
+ if(prior){
+  const p=record(prior);if(p.status==='Uploaded')return json({publication:p,existing:true});
+  fail('This account/video already has a pending or uncertain attempt. Check publishing history before taking further action.',409);
+ }
+ const legacy=await get(e,'SELECT * FROM private_uploads WHERE owner=? AND channel=? AND asset=?',user.id,link.channel,asset.id);
+ if(legacy)fail('This video already has an earlier upload attempt. Check YouTube Studio.',409);
+ const credential=await unseal(e,link),t=await googleToken(e,{refresh_token:credential.refresh_token,grant_type:'refresh_token'});
+ const boundary='slop_'+token(),meta=JSON.stringify({snippet:{title,description,categoryId:'22'},status:{privacyStatus:x.privacy,selfDeclaredMadeForKids:x.made_for_kids},paidProductPlacementDetails:{hasPaidProductPlacement:x.paid_promotion}});
+ const parts=[enc.encode('--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+meta+'\r\n--'+boundary+'\r\nContent-Type: '+asset.mime+'\r\n\r\n')];
+ for(let n=0;n<Math.ceil(asset.size/CHUNK);n++){const c=await get(e,'SELECT data FROM chunks WHERE asset=? AND num=?',asset.id,n);if(!c)fail('Review video incomplete.',409);parts.push(new Uint8Array(c.data))}
+ parts.push(enc.encode('\r\n--'+boundary+'--\r\n'));
+ const now=clock(),data={title,description,asset_id:asset.id,channel:link.channel,account:link.title,provider:'youtube',status:'Sending',requested_privacy:x.privacy,privacy:'',upload_status:'',video_id:'',url:'',made_for_kids:x.made_for_kids,paid_promotion:x.paid_promotion};
+ const reserve=await write(e,`INSERT INTO records SELECT ?,?,'publication',?,?,? WHERE (SELECT COUNT(*) FROM records WHERE owner=?)<1000 AND ((SELECT COUNT(*) FROM private_uploads WHERE owner=? AND updated>?)+(SELECT COUNT(*) FROM records WHERE owner=? AND kind='publication' AND created>?))<10 AND NOT EXISTS(SELECT 1 FROM private_uploads WHERE owner=? AND channel=? AND asset=?) ON CONFLICT(id) DO NOTHING`,key,user.id,JSON.stringify(data),now,now,user.id,user.id,now-DAY,user.id,now-DAY,user.id,link.channel,asset.id);
+ if(!changes(reserve))fail('Duplicate submission or 10/day workspace review limit reached.',409);
+ try{
+  const res=await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=multipart&part=snippet,status,paidProductPlacementDetails&notifySubscribers=false',{method:'POST',headers:{authorization:'Bearer '+t.access_token,'content-type':'multipart/related; boundary='+boundary},body:new Blob(parts)});
+  if(!res.ok)throw new Error('Upload rejected or response uncertain');
+  let info=await res.json();const vid=info.id;
+  if(!/^[A-Za-z0-9_-]{11}$/.test(vid||''))throw new Error('Missing video receipt');
+  data.video_id=vid;data.url='https://www.youtube.com/watch?v='+vid;
+  // Some responses omit the requested parts; ask the official API for verified state.
+  if(!info.status?.privacyStatus||!info.snippet?.channelId){
+   const verification=await fetch('https://www.googleapis.com/youtube/v3/videos?part=snippet,status&id='+encodeURIComponent(vid),{headers:{authorization:'Bearer '+t.access_token}});
+   if(!verification.ok)throw new Error('Provider verification unavailable');
+   info=(await verification.json()).items?.[0]||{};
+  }
+  if(info.snippet?.channelId!==link.channel||!['public','unlisted','private'].includes(info.status?.privacyStatus))throw new Error('Provider visibility or channel could not be verified');
+  data.status='Uploaded';data.privacy=info.status.privacyStatus;data.upload_status=typeof info.status.uploadStatus==='string'?info.status.uploadStatus:'unknown';
+  await write(e,"UPDATE records SET payload=?,updated=? WHERE id=? AND owner=? AND kind='publication'",JSON.stringify(data),clock(),key,user.id);
+  return json({publication:{id:key,...data},existing:false},201);
+ }catch(err){
+  data.status='Needs check';data.failure='Provider response uncertain. Check YouTube Studio before resubmitting; no automatic retry.';
+  await write(e,"UPDATE records SET payload=?,updated=? WHERE id=? AND owner=? AND kind='publication'",JSON.stringify(data),clock(),key,user.id);
+  fail(data.failure,502);
  }
 }
 async function activeClaim(e,u,id,claim,required=true){
@@ -569,7 +623,8 @@ async function rendererAgent(req,e,path){
   }
   const j=record(job),a=j.source_id?await get(e,"SELECT * FROM assets WHERE id=? AND owner=? AND state='ready'",j.source_id,u.id):null;
   const photo=j.product_asset_id?await get(e,"SELECT * FROM assets WHERE id=? AND owner=? AND state='ready' AND mime LIKE 'image/%'",j.product_asset_id,u.id):null;
-  return json({job:j,claim,source:a?publicAsset(a):null,photo:photo?publicAsset(photo):null})
+  const storage=await get(e,'SELECT COALESCE(SUM(CASE WHEN owner=? THEN size ELSE 0 END),0) AS used,COALESCE(SUM(size),0) AS total FROM assets',u.id);
+  return json({job:j,claim,source:a?publicAsset(a):null,photo:photo?publicAsset(photo):null,storage:{available:Math.max(0,Math.min(USER_LIMIT-storage.used,TOTAL_LIMIT-storage.total)),fileLimit:FILE_LIMIT}})
  }
  if(parts[0]==='finish'&&req.method==='POST'){
   const x=await smallJSON(req,125000),id=str(x.job_id,64,true),claim=str(x.claim,64,true),status=x.status;
@@ -587,7 +642,7 @@ async function rendererAgent(req,e,path){
   if(status==='Local ready'&&(!local_count||!new RegExp('^'+id+'/[a-f0-9]{20}$').test(export_folder)))fail('Local export metadata required.');
   if(export_folder&&!/^[a-f0-9-]{36,64}\/[a-f0-9]{20}$/.test(export_folder))fail('Invalid export folder.');
   const media=Array.isArray(x.media)?x.media:[];if(media.length>25)fail('Too many media metadata entries.');
-  const metadata=media.map(m=>({asset_id:str(m.asset_id||'',64),title:str(m.title,160,true),caption:str(m.caption||'',4000),disclosure:str(m.disclosure||'',300),duration:Math.round(integer(Math.round(Number(m.duration||0)*1000),0,180000)/1000),score:m.score==null?null:integer(m.score,0,100),reason:str(m.reason||'',240),framing:str(m.framing||'',120),description:str(m.description||'',1000),hashtags:str(m.hashtags||'',300),post_caption:str(m.post_caption||'',4000),file:str(m.file||'',100)}));
+  const metadata=media.map(m=>({asset_id:str(m.asset_id||'',64),title:str(m.title,160,true),caption:str(m.caption||'',4000),disclosure:str(m.disclosure||'',300),duration:Math.round(integer(Math.round(Number(m.duration||0)*1000),0,180000)/1000),score:m.score==null?null:integer(m.score,0,100),reason:str(m.reason||'',240),framing:str(m.framing||'',120),description:str(m.description||'',1000),hashtags:str(m.hashtags||'',300),post_caption:str(m.post_caption||'',4000),file:str(m.file||'',100),rendition:str(m.rendition||'',100)}));
   if(metadata.some(m=>m.asset_id&&!outputs.includes(m.asset_id)))fail('Media metadata is not an output.');
 
   const sourceTitle=current.youtube_url&&status!=='Failed'&&x.source_title?str(x.source_title,160):current.title;
@@ -641,11 +696,13 @@ async function api(req,e,u,path){
   if(req.method==='DELETE'){await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,'DELETE FROM renderer_state WHERE owner=?',u.id),statement(e,'UPDATE agent_claims SET created=0 WHERE owner=?',u.id)]);return json({ok:true})}
   if(req.method==='POST'){const k=token();await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,'DELETE FROM renderer_state WHERE owner=?',u.id),statement(e,'UPDATE agent_claims SET created=0 WHERE owner=?',u.id),statement(e,'INSERT INTO agent_keys VALUES(?,?,?)',await digest(k),u.id,clock())]);return json({key:k},201)}
  }
+ if(parts[0]==='publications'&&req.method==='GET')return json((await all(e,"SELECT * FROM records WHERE owner=? AND kind='publication' ORDER BY updated DESC LIMIT 200",u.id)).map(record));
  if(parts[0]==='private-uploads'&&req.method==='GET')return json(await all(e,'SELECT channel,asset,state,video_id,updated FROM private_uploads WHERE owner=? ORDER BY updated DESC LIMIT 200',u.id));
  if(parts[0]==='links'){
   if(req.method==='GET')return json(await all(e,'SELECT id,provider,channel,title,updated FROM oauth_links WHERE owner=?',u.id));
   if(req.method==='DELETE'&&parts[1]){const l=await get(e,'SELECT * FROM oauth_links WHERE id=? AND owner=?',parts[1],u.id);if(!l)fail('Not found.',404);if(googleReady(e)){const s=await unseal(e,l);const r=await fetch('https://oauth2.googleapis.com/revoke',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({token:s.refresh_token})});if(!r.ok&&r.status!==400)fail('Google revocation failed; retry or revoke in Google account settings.',502)}await write(e,'DELETE FROM oauth_links WHERE id=? AND owner=?',parts[1],u.id);return json({ok:true})}
   if(req.method==='POST'&&parts[2]==='private-upload')return publishPrivate(req,e,u,parts[1]);
+  if(req.method==='POST'&&parts[2]==='reviewed-publish')return publishReviewed(req,e,u,parts[1]);
  }
  if(parts[0]==='oauth'&&parts[1]==='google')return connectGoogle(req,e,u,parts[2]);
  if(parts[0]==='invites'){

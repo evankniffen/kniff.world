@@ -29,27 +29,62 @@ def cli(url,folder):
     validate_url(url);folder=pathlib.Path(folder).resolve()
     os.environ["YTDLP_NO_PLUGINS"]="1"
     from yt_dlp import YoutubeDL
+    notes=[]
     class Log:
         def debug(self,msg):pass
         def info(self,msg):pass
-        def warning(self,msg):pass
-        def error(self,msg):pass
-    opts={'format':'bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=720]+ba/b[height<=720]',
+        def warning(self,msg):notes.append(str(msg)[:1000])
+        def error(self,msg):notes.append(str(msg)[:1000])
+    last=[0.]
+    def progress(info):
+        now=time.monotonic()
+        if now-last[0]<2 and info.get('status')!='finished':return
+        last[0]=now
+        done=int(info.get('downloaded_bytes') or 0)
+        total=int(info.get('total_bytes') or info.get('total_bytes_estimate') or 0)
+        payload={'done':max(0,done),'total':max(0,total)}
+        tmp=folder/'source_progress.tmp';tmp.write_text(json.dumps(payload),encoding='utf-8');tmp.replace(folder/'source_progress.json')
+    # Prefer a source resolution appropriate to vertical short-form. Known oversized
+    # video renditions are excluded before acquisition; unknown sizes remain bounded.
+    v='bv*[height<=720][filesize<=?850M][filesize_approx<=?850M]'
+    a='ba[filesize<=?120M][filesize_approx<=?120M]'
+    both='b[height<=720][filesize<=?950M][filesize_approx<=?950M]'
+    opts={'format':v+'[vcodec^=avc1]+'+a+'[ext=m4a]/'+both+'[ext=mp4]/'+v+'+'+a+'/'+both,
           'merge_output_format':'mp4','outtmpl':str(folder/'source.%(ext)s'),'noplaylist':True,
           'max_filesize':MAX_BYTES,'socket_timeout':20,'retries':1,'fragment_retries':1,
           'ignoreerrors':False,'quiet':True,'no_warnings':True,'logger':Log(),
           'cachedir':False,'proxy':'','overwrites':False,'restrictfilenames':True,
+          'progress_hooks':[progress],
           'allowed_extractors':['youtube'],'match_filter':lambda info,*,incomplete: None if incomplete else allowed_metadata(info)}
     # Use locally installed, supported JS runtime; no remotely downloaded components.
     if shutil.which('deno'):opts['js_runtimes']={'deno':{}}
     elif shutil.which('node'):opts['js_runtimes']={'node':{}}
     else:raise ValueError('Install a supported local Deno or Node.js runtime for YouTube imports.')
     # Media URLs are discovered by the YouTube extractor, never supplied by the dashboard.
-    with YoutubeDL(opts) as ydl:
-        info=ydl.extract_info(url,download=True)
-        if not info or allowed_metadata(info):raise ValueError(allowed_metadata(info or {}) or 'Video unavailable.')
-    sources=[p for p in folder.glob('source.*') if p.suffix in ('.mp4','.webm','.mkv') and p.is_file()]
-    if len(sources)!=1 or sources[0].stat().st_size>MAX_BYTES:raise ValueError('Source unavailable or exceeded the 1 GB import limit.')
+    try:
+        with YoutubeDL(opts) as ydl:
+            info=ydl.extract_info(url,download=True)
+    except Exception as exc:
+        msg=' '.join(notes+[str(exc)]).lower()
+        if any(v in msg for v in ('sign in','login','private video','members-only','age-restricted','not available in your country','403','forbidden','bot')):
+            raise ValueError('The provider rejected access or requires sign-in. No automatic access workaround is attempted.') from None
+        if any(v in msg for v in ('requested format','no video formats','no formats','javascript runtime','js runtime','signature extraction')):
+            raise ValueError('No eligible video rendition was available. Update the downloader and local JS runtime; if unavailable, use the authorized original.') from None
+        if 'max-filesize' in msg or 'larger than' in msg:
+            raise ValueError('The available source exceeds the 1 GB import limit.') from None
+        raise ValueError('Video download or merge failed. Check FFmpeg and source availability; no restriction was bypassed.') from None
+    if not info:raise ValueError('Source metadata unavailable or video was filtered.')
+    reason=allowed_metadata(info)
+    if reason:raise ValueError(reason)
+    # Only exact final output names. Intermediate source.fNNN.mp4 files may coexist
+    # after a successful merge and must not make a valid finished file look ambiguous.
+    sources=[folder/('source'+ext) for ext in ('.mp4','.webm','.mkv')]
+    sources=[p for p in sources if p.is_file() and not p.is_symlink()]
+    if not sources:
+        raise ValueError('No completed video was returned. Available rendition may exceed 1 GB or be unavailable.')
+    if len(sources)!=1:raise ValueError('Downloader returned multiple final media files; source was not accepted.')
+    if sources[0].stat().st_size>MAX_BYTES:raise ValueError('Completed source exceeds the 1 GB import limit.')
+    if sources[0].stat().st_size<12:raise ValueError('Downloaded source is empty or incomplete.')
     (folder/'source_info.json').write_text(json.dumps({'file':sources[0].name,'title':str(info.get('title') or 'YouTube video')[:160]}),encoding='utf-8')
 
 def retrieve(url,folder,checkpoint):
@@ -62,7 +97,13 @@ def retrieve(url,folder,checkpoint):
     started=time.monotonic()
     try:
         while child.poll() is None:
-            checkpoint('Importing authorized video',1)
+            stage='Importing authorized video'
+            try:
+                p=json.loads((folder/'source_progress.json').read_text(encoding='utf-8'))
+                if p['total']>0:stage+=' ('+str(min(100,round(100*p['done']/p['total'])))+'% of source)'
+                elif p['done']>0:stage+=' ('+str(round(p['done']/1024**2))+' MB)'
+            except (OSError,ValueError,KeyError,TypeError):pass
+            checkpoint(stage,1)
             if time.monotonic()-started>1800:raise ValueError('Video import timed out.')
             if sum(p.stat().st_size for p in folder.iterdir() if p.is_file())>2*MAX_BYTES:raise ValueError('Video import exceeded temporary storage limit.')
             time.sleep(1)
