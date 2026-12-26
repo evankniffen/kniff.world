@@ -4,7 +4,7 @@ import argparse, csv, hashlib, json, math, os, re, shutil, sqlite3, subprocess, 
 from pathlib import Path
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw, ImageFont, ImageOps
-import clipper
+import clipper, highlights
 
 W,H=1080,1920
 ROOT=Path(__file__).resolve().parent
@@ -45,7 +45,7 @@ def asset(base,p):
     if not a.is_file(): raise ValueError(f"Missing asset: {a}")
     return a
 def digest(j,base,verified_source=None):
-    h=hashlib.sha256((('slop-v3-local:' if verified_source else 'slop-v2:')+json.dumps(j,sort_keys=True,ensure_ascii=False)).encode())
+    h=hashlib.sha256((('slop-v5-local:' if verified_source else 'slop-v5:')+json.dumps(j,sort_keys=True,ensure_ascii=False)).encode())
     paths=[]
     if j['format']=='clip':
         paths.append(j['source'])
@@ -254,21 +254,24 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
             if not (0<=left<right<=duration) or right-left<min(3,duration):raise ValueError('Invalid trim window.')
             update('Selecting clips',30)
             shifted=[(max(a,left)-left,min(b,right)-left,t) for a,b,t in cues if a<right and b>left]
-            windows=clipper.windows(right-left,length,count,shifted,j.get('selection','Highlights'))
-            for i,(relative,length) in enumerate(windows):
+            windows=highlights.select(right-left,length,count,shifted,j.get('selection','Highlights'))
+            for i,choice in enumerate(windows):
+                relative,length=choice.start,choice.length
                 progress=35+int(42*i/max(1,len(windows)));stage='Encoding clip '+str(i+1)+'/'+str(len(windows));update(stage,progress)
                 start=left+relative
                 p=folder/f'clip-{i+1:02}.mp4'
                 sidecar=p.with_suffix('.srt')
                 if cues and write_srt(sidecar,cues,start,length):assets.append(sidecar)
-                burned=clipper.render(src,p,start,length,cues,j,lambda:update(stage,progress))
-                title=clipper.clip_title(cues,start,length,f'{j["title"]} - {i+1}')
+                burned,framing_reason=clipper.render(src,p,start,length,cues,j,lambda:update(stage,progress))
+                title=choice.title or clipper.clip_title(cues,start,length,f'{j["title"]} - {i+1}')
+                caption=choice.transcript[:300].rsplit(' ',1)[0] if len(choice.transcript)>300 else choice.transcript
+                caption=caption or j.get('caption','')
                 actual=verify_video(p)
-                clips.append({'file':p.name,'start':round(start,3),'duration':actual,'title':title,'captions':bool(cues and sidecar.exists()),'overlays':burned})
+                clips.append({'file':p.name,'start':round(start,3),'duration':actual,'title':title,'captions':bool(cues and sidecar.exists()),'overlays':burned,'score':choice.score,'reason':choice.reason,'framing':framing_reason,'caption':caption})
                 assets.append(p)
-                clip_rows.append({'file':p.name,'title':title,'caption':j.get('caption',''),'disclosure':j.get('disclosure',''),'start_seconds':round(start,3),'duration_seconds':actual,'captions':bool(cues and sidecar.exists())})
+                clip_rows.append({'file':p.name,'title':title,'caption':caption,'disclosure':j.get('disclosure',''),'start_seconds':round(start,3),'duration_seconds':actual,'captions':bool(cues and sidecar.exists()),'editorial_score':choice.score,'selection_reason':choice.reason,'framing':framing_reason})
             with (folder/'publishing.csv').open('w',newline='',encoding='utf-8-sig') as f:
-                w=csv.DictWriter(f,fieldnames=['file','title','caption','disclosure','start_seconds','duration_seconds','captions']);w.writeheader();w.writerows({k:(chr(39)+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()} for row in clip_rows)
+                w=csv.DictWriter(f,fieldnames=['file','title','caption','disclosure','start_seconds','duration_seconds','captions','editorial_score','selection_reason','framing']);w.writeheader();w.writerows({k:(chr(39)+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()} for row in clip_rows)
         update('Verifying export files',80)
         dump(folder/'render_manifest.json',{'id':jid,'job':j,'files':[{'name':p.name,'bytes':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in assets],'video_outputs':clips,'created':now(),'publishing_status':'not_published'})
         caption=str(j.get('caption',j['title']));disclosure=str(j.get('disclosure',''));url=str(j.get('affiliate_url',''))

@@ -10,6 +10,12 @@ if not exist ".venv\slop-captions-ready" (
   ".venv\Scripts\python.exe" -m pip install -r requirements-captions.txt || goto failed
   type nul > ".venv\slop-captions-ready"
 )
+".venv\Scripts\python.exe" -c "import cv2" >nul 2>&1
+if errorlevel 1 (
+  echo Installing optional local face detector for smart reframing...
+  ".venv\Scripts\python.exe" -m pip install -r requirements-smart.txt
+  if errorlevel 1 echo Smart reframing detector unavailable. Full-frame blur fallback remains available.
+)
 if not exist "models\speech\model.bin" (
   ".venv\Scripts\python.exe" setup_model.py || goto failed
 )

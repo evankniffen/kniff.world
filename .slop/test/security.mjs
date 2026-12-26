@@ -106,10 +106,10 @@ test('Local catalog and idempotent batch jobs remain account scoped',async()=>{
  assert.equal((await (await call(e,'records/job',{cookie:a})).json()).length,1);
  const j=await (await call(e,'agent/next',{method:'POST',body:{},headers:auth})).json();
  assert.equal(j.job.local_source_id,id);assert.equal(j.job.caption_mode,'Auto speech');
- const output={job_id:j.job.id,claim:j.claim,status:'Local ready',outputs:[],local_count:2,export_folder:j.job.id+'/'+ 'd'.repeat(20),media:[{title:'Clip',duration:30}]};
+ const output={job_id:j.job.id,claim:j.claim,status:'Local ready',outputs:[],local_count:2,export_folder:j.job.id+'/'+ 'd'.repeat(20),media:[{title:'Clip',duration:30,score:85,reason:'setup and payoff',framing:'stable face-aware crop'}]};
  assert.equal((await call(e,'agent/finish',{method:'POST',headers:auth,body:{...output,export_folder:'../../wrong'}})).status,400);
  assert.equal((await call(e,'agent/finish',{method:'POST',headers:auth,body:output})).status,200);
- const ready=(await (await call(e,'records/job',{cookie:a})).json())[0];assert.equal(ready.status,'Local ready');assert.equal(ready.local_count,2);
+ const ready=(await (await call(e,'records/job',{cookie:a})).json())[0];assert.equal(ready.status,'Local ready');assert.equal(ready.local_count,2);assert.equal(ready.media[0].score,85);assert.equal(ready.media[0].reason,'setup and payoff');assert.equal(ready.media[0].framing,'stable face-aware crop');
  assert.equal((await call(e,'records/job',{method:'POST',cookie:a,body:{...req.settings,title:'Fake',format:'clip',local_source_id:id,status:'Ready'}})).status,400);
  assert.deepEqual(await (await call(e,'private-uploads',{cookie:b})).json(),[]);
 });

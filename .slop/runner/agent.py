@@ -227,7 +227,8 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None):
                 if aid:uploaded.append(aid)
                 info=metadata.get(path.name,{})
                 media.append({'asset_id':aid or '', 'title':info.get('title',path.stem)[:160],
-                    'caption':j.get('brief','')[:4000],'disclosure':j.get('disclosure',''),'duration':info.get('duration',0)})
+                    'caption':info.get('caption',j.get('brief',''))[:4000],'disclosure':j.get('disclosure',''),'duration':info.get('duration',0),
+                    'score':info.get('score'),'reason':info.get('reason','')[:240],'framing':info.get('framing','')[:120]})
             state='Ready' if count and count==len(uploaded) else 'Local ready' if count and exports else 'Failed'
             check('Finalizing',99);finishing=True
             api.request('finish','POST',{'job_id':jid,'claim':claim,'status':state,'outputs':uploaded,'local_count':count if exports else 0,'export_folder':relative,'media':media,'failure':warning},retry=True)
