@@ -226,11 +226,11 @@ Posts and YouTube Studio. Receipts report last provider-confirmed visibility,
 upload state and video ID, not a guarantee of public availability or monetization.
 The renderer preserves originals; no paid service is used by these changes.
 
-### Windows renderer update (V13)
+### Windows renderer update (V14)
 
 On Production or Renderer settings, select **Download Windows update**. Close
 the existing renderer window before double-clicking the downloaded
-`SLOP_Update_13.cmd`. The self-contained patch includes the reviewed
+`SLOP_Update_14.cmd`. The self-contained patch includes the reviewed
 Python files and Windows launcher, checks their SHA-256 hashes, verifies Python syntax, acquires the
 existing export-folder lock, backs up prior files, and rolls back if replacing
 a file fails. The standard Downloads extraction path is detected; a folder
@@ -240,7 +240,7 @@ Windows registry PATH and known WinGet FFmpeg package locations, verifies both
 FFmpeg and ffprobe, and offers an interactive WinGet install only if necessary.
 It never modifies system PATH. The launcher starts again and
 prompts for the existing renderer key. There is no remote command-execution
-or remote installation channel. The dashboard identifies version 13 by heartbeat. V13 editorial jobs are not
+or remote installation channel. The dashboard identifies version 14 by heartbeat. V14 editorial jobs are not
 claimed by older renderers; legacy jobs keep their existing version requirements.
 
 The owner can now import Google OAuth Web application client credentials
@@ -310,3 +310,52 @@ Review displays actual source ranges, editorial boundary and story signals,
 reason flags and seekable layout segments. Refine this moment queues an
 independent one-clip search around that source range. All publication remains
 reviewed explicitly, not automatic. Use only original or authorized media.
+
+
+### V14 Shorts retention, throughput and publication tracking
+
+For Shorts, Best moments now uses stricter narrative and review gates, rather
+than treating length or clip count as a goal. Use an actual source premise and
+complete payoff, not an unrelated answer, unfulfilled teaser, incomplete list
+or generic clickbait. The resulting title, caption and description stay
+grounded in the source. Native Shorts captions use compact timed phrases
+with safe positioning; Adaptive scene prioritizes legible subject/context
+and a neutral matte rather than expensive repeated blur on SDR Shorts.
+High-frame-rate sources are normalized before expensive composition, and
+uncertain shots retain scene context. Explicit blur and HDR paths remain
+supported. See [retention evidence](RETENTION_V14.md) and [render evidence](RENDER_V14.md).
+
+The renderer shows processing times by acquisition, transcription, selection,
+render and review transfer. A same-source re-cut can reuse timestamped text
+after a process restart. The cache is bounded to 12 entries/24 MiB per
+renderer-key scope, with a 72-hour expiry checked on use, and invalidates when
+the source content or model file state changes. It is stored locally under
+the exports directory in `.transcript-cache`; delete that directory with the
+renderer stopped to clear all saved transcripts. It contains transcript text
+and timing (not video/audio or credentials). This local cache is not a
+substitute for OS-level protection of the renderer computer. Inactive key
+scopes are not automatically pruned until accessed. The first transcription
+of a new source still incurs speech model work.
+
+Cloud review keeps full original rendered bytes when they fit the existing
+file and workspace quotas; otherwise it makes a compact copy and keeps the
+full master locally. When storage is constrained, clean high-scoring moments
+are prioritized. Review quotas are not increased. No asset or previous
+export is automatically deleted.
+
+Posts includes a YouTube upload tracker for SLOP's reviewed API uploads and
+legacy direct upload receipts. It reads real YouTube processing status,
+visibility, views, likes and comments on request for the current page,
+including private uploads when accessible through the existing authorization.
+Use account/status filters and the Studio link for deeper analytics. Missing
+data is shown as unavailable, not as zero. No new OAuth scopes or publishing
+credentials are required. Refresh is throttled at 60 seconds, and does not
+alter receipt times or re-upload videos. It does not import every video on
+the channel, infer monetization, or provide watch-retention analytics. Older
+receipt history is bounded to the latest 1,000 reviewed and 1,000 legacy
+receipts. Observations expire after seven days and are bounded separately.
+
+These are measured engineering improvements, not a prediction of earnings or
+guarantee of audience retention. Review the candidates before posting. Use
+original or authorized media and comply with platform originality,
+disclosure, copyright and publishing policies.

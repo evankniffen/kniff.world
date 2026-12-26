@@ -1,7 +1,8 @@
 """Source-grounded editorial presets and copy (no invented claims or viral guarantee)."""
 import re
 from collections import Counter
-from highlights import terms, tidy
+from highlights import (terms, tidy, _anchors, _root_words, _YT_PROMISE,
+                        _YT_DEFER, _YT_LIST, _YT_ANSWER, _YT_OUTCOME, _YT_STORY)
 
 # Values are editorial starting points, not platform specification or a claim
 # that any exact duration, grade or subtitle treatment guarantees performance.
@@ -143,8 +144,111 @@ def _topic_phrases(excerpt):
 def words_safe(text):
     return re.findall(r"[^\W\d_][\w]*",text.casefold(),flags=re.UNICODE)
 
+def _shorts_question_earned(sentence,following):
+    subject=_root_words(_anchors(sentence))
+    for idx,response in enumerate(following):
+        if response.endswith('?'):break
+        if len(response.split())<5 or len(_anchors(response))<2:continue
+        if (subject & _root_words(_anchors(response))) or (idx==0 and _YT_ANSWER.search(response)):
+            return True
+    return False
+
+def _shorts_title(excerpt,sentences,source_title,anchor,preferred,flags):
+    # An exact complete source sentence gives viewers a real premise, not a
+    # recycled viral headline. Favor the opening or short question with an
+    # evidenced answer. Never promise a list/reveal solely from metadata.
+    candidates=[]
+    for i,s in enumerate(sentences):
+        if not _valid_sentence(s) or len(s)>96:continue
+        if _YT_PROMISE.search(s) or _YT_DEFER.search(s) or _YT_LIST.search(s):continue
+        if s.endswith('?') and not _shorts_question_earned(s,sentences[i+1:]):continue
+        if _YT_STORY.search(s) and not any(_YT_OUTCOME.search(x) and bool(_root_words(_anchors(s))&_root_words(_anchors(x))) for x in sentences[i+1:]):continue
+        first_person=bool(re.match(r'^(?:i|we)\s',s,re.I)) and len(_anchors(' '.join(s.split()[:11])))>=2
+        if DEICTIC.match(s) and not first_person:continue
+        topic=terms(s)-ANCHOR_STOP
+        if len(topic)<2:continue
+        compact=len(s.split())
+        # A concise specific opening is more useful on a small screen than
+        # the longest sentence containing the most nouns.
+        rank=5*min(5,len(topic))+max(0,11-2*abs(compact-9))
+        rank+=9*(i==0)+8*s.endswith('?')+5*bool(re.search(r'\b(?:because|instead|but|difference|problem|reason|how|why)\b',s,re.I))
+        rank+=3*bool(re.search(r'\b\d+\b',s))+1*(tidy(preferred)==s)
+        candidates.append((rank,-i,s))
+    if candidates:return _clean_title(max(candidates)[2])
+    # Topic labels use the source event plus an actual phrase, never an
+    # unrelated source title presented as something said in this clip.
+    phrases=_topic_phrases(excerpt)
+    flags.append('Review title; weak standalone headline')
+    if anchor:
+        if phrases and terms(phrases[0])-terms(anchor):
+            return _clean_title(anchor+': '+phrases[0][:1].upper()+phrases[0][1:]) or _clean_title(anchor)
+        return _clean_title(anchor)
+    if phrases:return _clean_title(phrases[0])
+    return _clean_title(tidy(source_title)[:96]) or 'Authorized highlight'
+
+def _shorts_description(title,excerpt,sentences,anchor,context,flags,limit):
+    # Pick an actual contiguous passage with a clear topic and answer.
+    # Never silently join non-adjacent sentences; an omitted middle clause
+    # can reverse the meaning or change who a sentence references.
+    prefix=''
+    if anchor and anchor.casefold() not in excerpt.casefold() and len(anchor)<limit//3:
+        prefix=anchor+' — '
+    candidates=[]
+    for i,first in enumerate(sentences):
+        if WEAK_OPEN.match(first) or _YT_DEFER.search(first) or len(terms(first)-FILLER)<2:continue
+        if first.endswith('?') and not _shorts_question_earned(first,sentences[i+1:]):continue
+        run=''
+        for j,s in enumerate(sentences[i:i+5],i):
+            if len(prefix)+len(run)+(1 if run else 0)+len(s)>limit:break
+            # Do not carry a CTA, follow-up promise or new unresolved question
+            # into the summary unless it is part of the contiguous excerpt.
+            if j>i and (_YT_DEFER.search(s) or re.search(r'\b(?:like and subscribe|thanks for watching)\b',s,re.I)):break
+            run+=' '+s if run else s
+            if not run.endswith(('.','!','?')):continue
+            if run.endswith('?'):continue
+            rank=(min(8,len(terms(run)&terms(title)))*4+min(6,len(terms(run)-ANCHOR_STOP))*2
+                  +5*bool(_YT_OUTCOME.search(run))+4*(i==0)+min(4,j-i)*2)
+            candidates.append((rank,-i,-len(run),run))
+    if candidates:return prefix+max(candidates)[3]
+    if excerpt:
+        # Preserve fallback's contiguous prefix and explicitly mark excerpt
+        # truncation, even if no punctuation was available.
+        text=excerpt
+        if len(text)>limit-len(prefix):
+            text=text[:max(1,limit-len(prefix)-1)]
+            text=(text.rsplit(' ',1)[0] or text).rstrip('.,:;')+'…'
+        flags.append('Review description; limited complete speech')
+        return prefix+text
+    flags.append('Review description; no transcript')
+    return tidy(context)[:limit] or tidy(title)[:limit]
+
+def _shorts_copy(excerpt,source_title,preferred,context,disclosure,affiliate_url):
+    sentences=complete_sentences(excerpt)
+    anchor=_anchor(source_title,excerpt)
+    flags=[]
+    title=_shorts_title(excerpt,sentences,source_title,anchor,preferred,flags)
+    desc=_shorts_description(title,excerpt,sentences,anchor,context,flags,profile_for('YouTube Shorts')['description'])
+    # Shorts discovery keyword hygiene. Prefer recurring or headline-related
+    # actual words; avoid unverified trending tags or names from a source
+    # event when the clip has no matching subject.
+    generic=ANCHOR_STOP | set("during eight nine seven six ten eleven twelve hundred thousand hours hour minutes minute seconds second days years weeks months tested test last lasted first final finally again before after while through whenever remained every sometimes always usually almost exactly clearly suddenly correct entire whole another still same direct".split())
+    weighted=Counter(w for w in words_safe(excerpt) if len(w)>=4 and w not in generic and w.isalnum())
+    title_words=terms(title)
+    desc_words=terms(desc)
+    ranked=sorted(weighted,key=lambda w:(-(weighted[w]*2+3*(w in title_words)+int(w in desc_words)),w))
+    tags=['#Shorts']
+    for w in ranked:
+        if len(tags)==4:break
+        if weighted[w]>1 or w in title_words:
+            tags.append('#'+w)
+    hashtags=' '.join(tags)
+    post='\n\n'.join(x for x in (tidy(disclosure),desc,affiliate_url,hashtags) if x)
+    return dict(title=title,description=desc[:1000],hashtags=hashtags,post_caption=post[:4000],copy_flags=flags)
+
 def editorial_copy(transcript,source_title,preferred='',context='',disclosure='',affiliate_url='',profile='Universal'):
     excerpt=tidy(transcript)
+    if profile=='YouTube Shorts':
+        return _shorts_copy(excerpt,source_title,preferred,context,disclosure,affiliate_url)
     sentences=complete_sentences(excerpt)
     anchor=_anchor(source_title,excerpt)
     flags=[]

@@ -290,7 +290,7 @@ test('Windows update is authenticated and old URL renderers cannot claim upgrade
  const e=env(),[,a]=await signIn(e);
  assert.equal((await call(e,'renderer-update')).status,404);
  const d=await call(e,'renderer-update',{cookie:a});
- assert.equal(d.status,200);assert.match(d.headers.get('content-disposition'),/attachment; filename="SLOP_Update_13.cmd"/);
+ assert.equal(d.status,200);assert.match(d.headers.get('content-disposition'),/attachment; filename="SLOP_Update_14.cmd"/);
  const payload=await d.text();assert.match(payload,/::SLOP_DATA_BEGIN/);assert.ok(payload.length>10000);
  const key=(await (await call(e,'renderer',{method:'POST',cookie:a})).json()).key,headers={authorization:'Bearer '+key};
  await call(e,'agent/heartbeat',{method:'POST',headers,body:{allow_url:true,renderer_version:8}});
@@ -405,24 +405,27 @@ test('Platform presets are deterministic, private, V12-gated and re-cut preserve
  const snap=await (await create('Snapchat Spotlight')).json();assert.equal(snap.item.clip_seconds,35);assert.notEqual(snap.item.id,j.id);
 });
 
-test('V13 scene and editorial jobs, rich review data, safe focused recuts',async()=>{
+test('V14 scene and editorial jobs, rich review data, safe focused recuts',async()=>{
  const e=env(),[,a]=await signIn(e);const {c:b}=await partner(e,a);
  const headers={authorization:'Bearer '+(await (await call(e,'renderer',{method:'POST',cookie:a})).json()).key};
  const url='https://youtu.be/aBcDEf123_4',settings={clip_profile:'YouTube Shorts',clip_strategy:'Best moments',crop:'Adaptive scene',max_clips:5};
  assert.equal((await call(e,'url-clips',{method:'POST',cookie:a,body:{url,settings:{...settings,clip_strategy:'Invalid'}}})).status,400);
  const {item:j}=await (await call(e,'url-clips',{method:'POST',cookie:a,body:{url,settings}})).json();
- assert.equal(j.required_renderer_version,13);
+ assert.equal(j.required_renderer_version,14);
  assert.equal(j.crop,'Adaptive scene');
  assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:12}})).json()).job,null);
- const c=await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:13}})).json();assert.equal(c.job.id,j.id);
+ assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:13}})).json()).job,null);
+ const c=await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:14}})).json();assert.equal(c.job.id,j.id);
  const clip={title:'A complete moment',duration:20,source_start:42,source_end:62,clip_strategy:'Best moments',editorial_version:13,boundary_confidence:88,quality_flags:['coarse_caption_boundaries',42],signals:{hook:80,payoff:90,coherence:75,pacing:83,boundary:88,bogus:100},shot_plan:[{start:0,end:8,mode:'speaker',reason:'face'},{start:8,end:20,mode:'context',reason:'scene'},{start:20,end:40,mode:'invalid'}]};
- assert.equal((await call(e,'agent/finish',{method:'POST',headers,body:{job_id:j.id,claim:c.claim,status:'Local ready',outputs:[],local_count:1,export_folder:j.id+'/'+'e'.repeat(20),media:[clip]}})).status,200);
+ assert.equal((await call(e,'agent/finish',{method:'POST',headers,body:{job_id:j.id,claim:c.claim,status:'Local ready',outputs:[],local_count:1,export_folder:j.id+'/'+'e'.repeat(20),media:[clip],processing_ms:{acquire:321,transcribe:12345,select:147,render:456,review_upload:789,total:15000,transcript_cache_hit:true,evil:1}}})).status,200);
  const getJob=async()=>await (await call(e,'records/job/'+j.id,{cookie:a})).json();
+ assert.deepEqual((await getJob()).processing_ms,{acquire:321,transcribe:12345,select:147,render:456,review_upload:789,total:15000,transcript_cache_hit:true});
+ assert.equal((await (await call(e,'production',{cookie:a})).json()).job.find(x=>x.id===j.id).processing_ms.total,15000);
  const m=(await getJob()).media[0];assert.equal(m.source_start,42);assert.equal(m.boundary_confidence,88);assert.equal(m.editorial_version,13);assert.equal(m.shot_plan.length,2);assert.deepEqual(m.quality_flags,['coarse_caption_boundaries']);assert.equal(m.signals.bogus,undefined);assert.equal(m.signals.payoff,90);
  const args={clip_profile:'YouTube Shorts',clip_strategy:'More clips',crop:'Adaptive scene',max_clips:1,trim_start:38,trim_end:66};
  const recut=async(cookie,body=args)=>call(e,'jobs/'+j.id+'/recut',{method:'POST',cookie,body});
  assert.equal((await recut(b)).status,404);assert.equal((await recut(a,{...args,trim_end:37})).status,400);
- const q=await (await recut(a)).json();assert.equal(q.created,true);assert.equal(q.item.trim_start,38);assert.equal(q.item.trim_end,66);assert.equal(q.item.required_renderer_version,13);assert.equal(q.item.recut_of,j.id);assert.equal((await (await recut(a)).json()).created,false);assert.equal((await getJob()).media[0].source_start,42);
+ const q=await (await recut(a)).json();assert.equal(q.created,true);assert.equal(q.item.trim_start,38);assert.equal(q.item.trim_end,66);assert.equal(q.item.required_renderer_version,14);assert.equal(q.item.recut_of,j.id);assert.equal((await (await recut(a)).json()).created,false);assert.equal((await getJob()).media[0].source_start,42);
 });
 
 test('Optional audience analytics are sourced and measured, not inferred',async()=>{
@@ -436,3 +439,57 @@ test('Optional audience analytics are sourced and measured, not inferred',async(
  const posts=await (await call(e,'records/post',{cookie:a})).json();
  assert.equal(posts[0].avg_view_pct,'138.35');assert.equal(posts[0].metric_source,locked.metric_source);
 });
+
+test('Upload tracking: authenticated provider observations are owner-scoped, truthful and separate from upload reservations',async()=>{
+ const e=env(),[,cookie]=await signIn(e);e.GOOGLE_CLIENT_ID='fixture';e.GOOGLE_CLIENT_SECRET='fixture';e.OAUTH_ENCRYPTION_KEY='d'.repeat(64);
+ const iv=crypto.getRandomValues(new Uint8Array(12)),link='tracking-link',enc=new TextEncoder();
+ const k=await crypto.subtle.importKey('raw',Uint8Array.from(e.OAUTH_ENCRYPTION_KEY.match(/../g),s=>parseInt(s,16)),{name:'AES-GCM'},false,['encrypt']);
+ const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(link)},k,enc.encode(JSON.stringify({refresh_token:'fixture'})));
+ e.sql.prepare('INSERT INTO oauth_links VALUES(?,?,?,?,?,?,?,?)').run(link,'owner','youtube','fixture-channel','Test channel',Buffer.from(iv).toString('base64'),Buffer.from(ct).toString('base64'),Date.now());
+ const old=Date.now()-2000,receipt={title:'Tracked upload',asset_id:'fixture-asset',channel:'fixture-channel',account:'Test channel',provider:'youtube',status:'Uploaded',requested_privacy:'public',privacy:'private',upload_status:'uploaded',video_id:'abcdefghijk'};
+ const insert=e.sql.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)');
+ insert.run('track1','owner','publication',JSON.stringify(receipt),old,old);
+ insert.run('track2','owner','publication',JSON.stringify({...receipt,video_id:'ABCDEFGHIJK'}),old,old);
+ insert.run('track3','owner','publication',JSON.stringify({...receipt,video_id:'00000000000'}),old,old);
+ insert.run('track4','owner','publication',JSON.stringify({...receipt,status:'Needs check',video_id:''}),old,old);
+ e.sql.prepare('INSERT INTO private_uploads VALUES(?,?,?,?,?,?)').run('owner','fixture-channel','legacy-asset','private','11111111111',old);
+ const {c:other}=await partner(e,cookie);
+ const prev=globalThis.fetch;let tokenCalls=0,statusCalls=0,error=false;
+ globalThis.fetch=async (url,opts)=>{
+  if(String(url).includes('/token')){tokenCalls++;return Response.json({access_token:'fixture'});}
+  const u=new URL(url);assert.equal(u.pathname,'/youtube/v3/videos');assert.equal(opts.headers.authorization,'Bearer fixture');
+  assert.match(u.searchParams.get('part'),/processingDetails/);statusCalls++;
+  if(error)return new Response('provider-secret-body',{status:403});
+  return Response.json({items:[
+   {id:'abcdefghijk',snippet:{channelId:'fixture-channel',title:'Actual title',publishedAt:'2026-12-20T01:00:00Z'},status:{privacyStatus:'public',uploadStatus:'processed'},processingDetails:{processingStatus:'succeeded'},statistics:{viewCount:'1234',likeCount:'0'}},
+   {id:'ABCDEFGHIJK',snippet:{channelId:'wrong-channel'},status:{privacyStatus:'public'},statistics:{viewCount:'9999'}},
+   {id:'11111111111',snippet:{channelId:'fixture-channel',title:'Legacy'},status:{privacyStatus:'private',uploadStatus:'uploaded'},processingDetails:{processingStatus:'processing'}}
+  ]})
+ };
+ try{
+  const read=async c=>(await call(e,'upload-tracker',{cookie:c})).json();
+  const sync=ids=>call(e,'upload-tracker/refresh',{method:'POST',cookie,body:{ids}});
+  assert.equal((await call(e,'upload-tracker')).status,404);assert.equal((await read(other)).receipts.length,0);
+  assert.equal((await call(e,'upload-tracker/refresh',{method:'POST',cookie:other,body:{ids:['reviewed:track1']}})).status,404);
+  assert.equal((await sync(['reviewed:track4'])).status,409);
+  const initial=await read(cookie);assert.equal(initial.receipts.length,5);assert.ok(initial.receipts.every(p=>p.observation===null));assert.equal(tokenCalls,0);
+  const keys=initial.receipts.filter(p=>p.video_id).map(p=>p.key);
+  const response=await sync(keys);assert.equal(response.status,200,await response.clone().text());
+  const confirmed=await response.json();const find=id=>confirmed.receipts.find(p=>p.video_id===id);
+  assert.equal(tokenCalls,1);assert.equal(statusCalls,1);
+  assert.equal(find('abcdefghijk').observation.privacy,'public');assert.equal(find('abcdefghijk').receipt_privacy,'private');
+  assert.equal(find('abcdefghijk').observation.view_count,'1234');assert.equal(find('abcdefghijk').observation.like_count,'0');assert.equal(find('abcdefghijk').observation.comment_count,null);
+  assert.equal(find('ABCDEFGHIJK').observation.sync_status,'unavailable');assert.equal(find('00000000000').observation.sync_status,'unavailable');
+  assert.equal(find('11111111111').observation.processing_status,'processing');assert.equal(find('11111111111').observation.view_count,null);
+  assert.equal((await sync(keys)).status,429);assert.equal(tokenCalls,1);
+  assert.equal((await read(cookie)).receipts.length,5);assert.equal(statusCalls,1);assert.equal((await read(other)).receipts.length,0);
+  const catalog=await (await call(e,'review-catalog',{cookie})).json();assert.equal(catalog.remaining,5);
+  assert.equal(e.sql.prepare("SELECT updated FROM records WHERE id='track1'").get().updated,old);
+  assert.equal(e.sql.prepare("SELECT updated FROM private_uploads WHERE asset='legacy-asset'").get().updated,old);
+  e.sql.prepare("UPDATE throttles SET window=0 WHERE id='tracking:owner'").run();error=true;
+  const failure=await (await sync(keys)).json(),last=failure.receipts.find(p=>p.video_id==='abcdefghijk').observation;
+  assert.equal(last.sync_status,'error');assert.equal(last.view_count,'1234');assert.equal(last.observed_at,find('abcdefghijk').observation.observed_at);assert.doesNotMatch(JSON.stringify(failure),/provider-secret-body/);
+  e.sql.prepare("DELETE FROM oauth_links WHERE id=?").run(link);
+  assert.ok((await read(cookie)).receipts.every(p=>!p.connected&&p.observation===null));
+ }finally{globalThis.fetch=prev}
+})

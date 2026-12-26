@@ -309,13 +309,132 @@ def _features(unit):
                  bool(_PAYOFF.search(unit.text)), bool(_BRIDGE.search(unit.text)),
                  _question(unit.text), _hook_text(unit.text,opener), terms(unit.text))
 
+# V14 Shorts-only evidence. These lexical signals are conservative review
+# gates, not a semantic model, actual viewer-retention data or a viral score.
+_YT_PROMISE = re.compile(
+    r"\b(?:i(?:'ll| will)|we(?:'ll| will)|i(?:'m| am) going to|we(?:'re| are) going to) "
+    r"(?:show|tell|explain|reveal|find out)\b|\b(?:watch|wait (?:until|till|to see)) (?:what|how)|"
+    r"\b(?:here'?s what happened next|what happens next|in a minute|stay tuned)\b", re.I)
+_YT_DEFER = re.compile(r"\b(?:in the next (?:video|episode|part)|(?:come|check) back (?:later|tomorrow)|"
+    r"part (?:two|three|2|3)|(?:show|tell|reveal|explain) (?:you )?(?:next time|later|tomorrow))\b", re.I)
+_YT_OUTCOME = re.compile(
+    r"\b(?:finally|in the end|turned out|turns out|the (?:result|answer) (?:is|was)|"
+    r"(?:ended|wound) up|(?:we|i) (?:won|lost|learned|found|discovered|fixed|finished|realized)|"
+    r"(?:recovered|regained|restored|succeeded|passed|failed|solved|saved|caught|reached|survived|"
+    r"worked|stopped|started working|fixed|finished|won|lost|revealed|returned|collapsed|"
+    r"proved|prevented|delivered|replaced|repaired))\b", re.I)
+_YT_FUTURE = re.compile(r"\b(?:will|would|could|might|may|should) (?:have (?:been )?|be |end up )?"
+    r"(?:finally |eventually )?(?:fixed|recovered|regained|restored|succeeded|passed|failed|solved|saved|caught|reached|survived|"
+    r"worked|work|stopped|stop|finished|finish|win|won|lose|lost|revealed|returned|return|collapse|collapsed|prove|proved|"
+    r"prevent|prevented|deliver|delivered|replace|replaced|repair|repaired)\b",re.I)
+_YT_ANSWER = re.compile(r"^(?:because\b|the (?:answer|reason|result)\b|(?:it|this|that) (?:means|works|happens)\b|"
+    r"that'?s (?:because|why|how)\b|by\b)", re.I)
+_YT_ORDINAL = re.compile(r"^(?:and )?(?:(?:number|step|mistake|tip|reason|rule)\s+)?"
+    r"(first|second|third|fourth|fifth|sixth|one|two|three|four|five|six|[1-6])"
+    r"(?=\s*[,.:;—-]|\s+(?:is|the|we|you|i)\b)", re.I)
+_YT_LIST = re.compile(r"\b(2|3|4|5|6|two|three|four|five|six) "
+    r"(?:mistakes|ways|tips|steps|reasons|rules|things|types|examples|tricks|methods)\b", re.I)
+_YT_STORY = re.compile(r"\b(?:almost|nearly) (?:lost|died|failed|missed)|\b(?:i|we) (?:thought|feared|worried|expected)\b", re.I)
+_YT_COUNT = {s:i for i,forms in enumerate(((),('first','one','1'),('second','two','2'),('third','three','3'),
+    ('fourth','four','4'),('fifth','five','5'),('sixth','six','6'))) for s in forms}
+
+def _root_words(anchors):
+    # Lightweight inflection matching (pressure/pressures, driver/drivers)
+    # without a model or inaccurate synonym inference.
+    return frozenset(w[:-1] if len(w)>4 and w.endswith('s') and not w.endswith('ss') else w for w in anchors)
+
+@dataclass(frozen=True)
+class _StoryUnit:
+    anchors: frozenset
+    early_anchor: int
+    promise: bool
+    deferred: bool
+    outcome: bool
+    answer: bool
+    ordinal: int
+    count: int
+    story: bool
+    late: bool
+
+def _story_unit(u):
+    t=u.sentence.text
+    early=' '.join(words(t)[:11])
+    prefix=len(_anchors(early))
+    ordinal=_YT_ORDINAL.search(t)
+    count=_YT_LIST.search(t) if re.match(r"^(?:here'?s|here are|these are|there are|you need|the|[2-6]|two|three|four|five|six)\b",t,re.I) else None
+    return _StoryUnit(_root_words(u.anchor),prefix,bool(_YT_PROMISE.search(t)),
+        bool(_YT_DEFER.search(t)),bool(_YT_OUTCOME.search(t) and not _YT_FUTURE.search(t)),bool(_YT_ANSWER.search(t)),
+        _YT_COUNT.get(ordinal[1].lower(),0) if ordinal else 0,
+        _YT_COUNT.get(count[1].lower(),0) if count else 0,bool(_YT_STORY.search(t)),
+        u.tokens>16 and prefix<2)
+
+def _youtube_story(part, story):
+    """Evaluate whether a promised answer/sequence is actually present.
+
+    A question followed by unrelated speech isn't evidence of an answer. An
+    explicit answer bridge can carry a different vocabulary; an unrelated
+    question or topic with no shared anchor is kept for manual review.
+    """
+    first,last=part[0],part[-1]
+    lead=story[0]
+    flags=[]
+    if lead.late: flags.append('delayed_premise')
+    if lead.ordinal: flags.append('list_context_missing')
+    if any(q.deferred for q in story): flags.append('deferred_payoff')
+    hook_penalty=18*lead.late + 16*bool(lead.ordinal)
+    linked=lead.anchors
+    direct_answer=False
+    actual_outcomes=[]
+    for idx,(u,q) in enumerate(zip(part[1:],story[1:]),1):
+        overlap=bool(linked & q.anchors)
+        bridge=q.answer and u.tokens>=5 and len(q.anchors)>=2
+        # An explicit causal answer can introduce fresh nouns. Do not give
+        # matching credit just for a because buried in an unrelated sentence.
+        if first.question and not u.question and (overlap or (idx==1 and bridge)) and u.tokens>=5 and not u.weak and (q.anchors-lead.anchors or q.answer):
+            direct_answer=True
+        if q.outcome and (overlap or (u.bridge and idx>1) or (idx==1 and q.answer)) and len(q.anchors)>=2 and u.tokens>=5 and not u.question:
+            actual_outcomes.append(idx)
+        if overlap or u.bridge or bridge:
+            linked=linked|q.anchors
+    if first.question and not direct_answer:
+        flags.append('answer_not_evidenced')
+    for p_idx,promised in enumerate(story):
+        if not promised.promise:continue
+        # For a pure verbal explanation, a topic-connected explicit answer
+        # also closes the loop; narration of the setup doesn't. Check a
+        # later promise too, rather than accidentally using an earlier result
+        # to justify a newly opened loop.
+        resolved=any((q.outcome or q.answer) and bool(promised.anchors&q.anchors)
+                     and u.tokens>=6 and not u.question
+                     for u,q in zip(part[p_idx+1:],story[p_idx+1:]))
+        if not resolved:
+            # A coarse caption can contain a whole question plus answer
+            # inseparably. Because its internal timing is unknown, don't
+            # invent finer cuts; keep an unresolved-looking cue review-only.
+            flags.append('promise_not_resolved')
+            break
+    if lead.count:
+        steps={q.ordinal for q in story[1:] if q.ordinal}
+        if not set(range(1,lead.count+1)).issubset(steps):
+            flags.append('listed_steps_missing')
+    if lead.story and not actual_outcomes:
+        flags.append('story_outcome_not_evidenced')
+    # Prefer the ending that includes the actual result rather than trailing
+    # filler or an unrelated new hook; no fixed interval or fabricated words.
+    complete=bool(actual_outcomes or direct_answer or lead.count and 'listed_steps_missing' not in flags)
+    trailing=(len(part)-1-actual_outcomes[-1]) if actual_outcomes else 0
+    return flags,hook_penalty,complete,trailing
+
+_YT_REVIEW_FLAGS=frozenset(('answer_not_evidenced','promise_not_resolved','story_outcome_not_evidenced',
+    'listed_steps_missing','list_context_missing','deferred_payoff','delayed_premise'))
+
 def _title(part):
     candidates = [(u.opening + 8 * u.payoff_marker + min(12, 2 * len(u.anchor)),
                    -i, u.sentence.text) for i, u in enumerate(part)
                   if not (u.boilerplate or u.dependent or u.weak) and len(u.anchor) >= 2]
     return title_for(max(candidates)[2]) if candidates else ''
 
-def _evaluate(part, start, end, target, speech, profile):
+def _evaluate(part, start, end, target, speech, profile, story_result=None):
     u = part[0]; last = part[-1]; text = tidy(' '.join(p.sentence.text for p in part))
     tokens = sum(p.tokens for p in part)
     if tokens < 6 or not any(p.anchor for p in part): return None
@@ -359,6 +478,15 @@ def _evaluate(part, start, end, target, speech, profile):
     elif len(part)==1 and u.tokens >= 8 and len(u.anchor)>=3 and u.opening>=68: payoff = 65
     elif len(part)>1 and coherence>=76 and len(last.anchor)>=2: payoff = 68
     else: payoff = 50
+    story_complete=False
+    hook_penalty=trailing=0
+    if story_result is not None:
+        story_flags,hook_penalty,story_complete,trailing=story_result
+        flags.extend(story_flags)
+        if any(f in _YT_REVIEW_FLAGS-{'delayed_premise','list_context_missing'} for f in story_flags):
+            payoff=min(52,payoff)
+        elif story_complete:
+            payoff=max(payoff,92)
     if payoff < 66: flags.append('weak_payoff')
 
     length = end-start
@@ -376,10 +504,10 @@ def _evaluate(part, start, end, target, speech, profile):
     # target; a full payoff gets priority over duration proximity.
     ideal = max(5., min(target*.50, 14. if profile in ('Universal','YouTube Shorts') else 10.))
     length_penalty = max(0., (ideal-length)/ideal)*5
-    hook_axis = u.opening
+    hook_axis = max(0,u.opening-hook_penalty)
     score = _clamp(.24*hook_axis + .28*payoff + .20*coherence + .12*pacing + .16*boundary
                    - length_penalty - 8*u.weak - 6*u.dependent - 12*(any(p.boilerplate for p in part))
-                   - 8*(unresolved) - min(12, filler_ratio*75), high=98)
+                   - 8*(unresolved) - min(12, filler_ratio*75) - min(8,trailing*2.5), high=98)
     signals = {'hook': hook_axis, 'payoff': payoff, 'coherence': coherence,
                'pacing': pacing, 'boundary': boundary}
     reasons = []
@@ -389,10 +517,11 @@ def _evaluate(part, start, end, target, speech, profile):
     if coherence >= 82: reasons.append('coherent topic')
     if u.weak or u.dependent: reasons.append('review opening context')
     if unresolved: reasons.append('unanswered question')
+    if story_result is not None and flags and _YT_REVIEW_FLAGS.intersection(flags): reasons.append('review premise or promised resolution')
     if any(p.boilerplate for p in part): reasons.append('intro/outro language')
     if density < .52: reasons.append('low speech coverage')
     return _clip(start,end,score,', '.join(reasons) or 'speech-aligned moment',_title(part),text,boundary,flags,
-                 signals,u.hook_text,frozenset().union(*(p.key for p in part)))
+                 signals,u.hook_text if not _YT_REVIEW_FLAGS.intersection(flags) else '',frozenset().union(*(p.key for p in part)))
 
 def _review(c, extra='Low editorial confidence; review manually before posting.'):
     return replace(c,score=None,reason=extra,quality_flags=tuple(dict.fromkeys((*c.quality_flags,'review_required'))),
@@ -423,6 +552,7 @@ def select(duration, target, count, cues, mode='Highlights', profile='Universal'
         return _safe_sequential(duration,target,count,units,speech)
 
     features=[_features(s) for s in units]
+    stories=[_story_unit(f) for f in features] if profile=='YouTube Shorts' else None
     unit_ends=[]
     for s in units: unit_ends.append(max(s.end,unit_ends[-1] if unit_ends else 0.))
     # Long silence, incomplete clauses and genuinely interrupted starts are
@@ -438,10 +568,19 @@ def select(duration, target, count, cues, mode='Highlights', profile='Universal'
     # Use chronologically stratified bounded memory rather than keeping every
     # candidate. A few noisy high-scoring regions cannot crowd out long sources.
     bin_length=max(50.,target*1.7,duration/480.)
-    pools=defaultdict(list); best_review=None
+    pools=defaultdict(list); best_review=None; admitted=False
+    continuation=[_continuation(units,k) for k in range(len(units))] if stories is not None else None
     minimum=max(3.5,min(7.5,target*.30))
     for i,u in enumerate(units):
         if not u.complete or u.opening_kind=='uncertain' or speech.crossing(u.start): continue
+        if stories is not None and admitted:
+            # Once a rankable moment exists, no review-only fallback can win.
+            # Fast-reject starts that the later hard gates would reject anyway.
+            origin=features[i]
+            if origin.boilerplate or stories[i].late or stories[i].ordinal or stories[i].deferred:
+                continue
+            if strategy=='Best moments' and (origin.weak or origin.dependent):
+                continue
         max_end=min(duration,u.start+target)
         last=min(i+95,next_cut[i],bisect.bisect_right(unit_ends,max_end+1e-9)-1)
         if last<i: continue
@@ -456,6 +595,7 @@ def select(duration, target, count, cues, mode='Highlights', profile='Universal'
             near=bisect.bisect_left(unit_ends,u.start+target*ratio,first,last+1)
             indices.add(min(last,max(first,near)))
         prior_end=unit_ends[i-1] if i else 0.
+        batch=defaultdict(list)
         for k in sorted(indices):
             final=units[k]
             if not final.complete: continue
@@ -466,9 +606,15 @@ def select(duration, target, count, cues, mode='Highlights', profile='Universal'
             if not timing: continue
             start,end=timing
             if end-start<min(3.,minimum): continue
-            c=_evaluate(features[i:k+1],start,end,target,speech,profile)
+            part=features[i:k+1]
+            follow=continuation[k] if continuation is not None else _continuation(units,k)
+            story_result=_youtube_story(part,stories[i:k+1]) if stories is not None else None
+            if story_result is not None and admitted and (follow or part[-1].question
+                    or any(f.boilerplate for f in part) or story_result[0]):
+                continue
+            c=_evaluate(part,start,end,target,speech,profile,story_result)
             if c is None: continue
-            if _continuation(units,k):
+            if follow:
                 # Preserve the causal follow-through. An out-of-range next
                 # sentence is better omitted only as a clearly flagged draft.
                 c=replace(c,score=max(0,c.score-12),reason=c.reason+', explanation continues after edit',
@@ -477,6 +623,10 @@ def select(duration, target, count, cues, mode='Highlights', profile='Universal'
                 best_review=c
             flags=set(c.quality_flags)
             if flags & {'intro_outro_or_transition','unanswered_ending','continuation_follows'}: continue
+            if stories is not None and flags & _YT_REVIEW_FLAGS:
+                # Never rank unresolved or misleading narrative as a ready
+                # Short, even in More clips. A fallback remains review-only.
+                continue
             if strategy=='Best moments':
                 if flags & {'weak_opening','context_dependent_opening','weak_payoff','possible_topic_change'}: continue
                 if c.score<69 or c.boundary_confidence<65: continue
@@ -485,6 +635,12 @@ def select(duration, target, count, cues, mode='Highlights', profile='Universal'
                 continue
             elif flags & {'weak_opening','context_dependent_opening','weak_payoff','possible_topic_change'}:
                 c=replace(c,quality_flags=(*c.quality_flags,'review_required'))
+            admitted=True
+            if stories is not None:
+                # At one start, gather variants then prune each temporal bin
+                # once; top-two-per-anchor pruning is identical on their union.
+                batch[int(c.start/bin_length)].append(c)
+                continue
             pool=pools[int(c.start/bin_length)]
             pool.append(c)
             # Keep the best variants at distinct temporal anchors; otherwise
@@ -498,6 +654,19 @@ def select(duration, target, count, cues, mode='Highlights', profile='Universal'
                 diverse.append(q)
                 if len(diverse)>=max(12,min(40,count*3)): break
             pools[int(c.start/bin_length)]=diverse
+
+        if stories is not None:
+            for bin_id,variants in batch.items():
+                pool=pools[bin_id]+variants
+                pool.sort(key=lambda x:(-(x.score or 0),-x.signals.get('payoff',0),x.length,x.start))
+                diverse=[]; anchor_counts=defaultdict(int); anchor_step=max(2.,target*.12)
+                for q in pool:
+                    anchor=int(q.start/anchor_step)
+                    if anchor_counts[anchor]>=2: continue
+                    anchor_counts[anchor]+=1
+                    diverse.append(q)
+                    if len(diverse)>=max(12,min(40,count*3)): break
+                pools[bin_id]=diverse
 
     selected=[]
     candidates=[c for pool in pools.values() for c in pool]

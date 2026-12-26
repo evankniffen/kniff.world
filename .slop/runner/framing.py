@@ -339,16 +339,38 @@ def adaptive_plan(width,height,length,observations,cuts=(),caption_margin=430,ma
     return ScenePlan(tuple(result))
 
 
-def _source_dimensions(source):
+@functools.lru_cache(maxsize=8)
+def _probe_video(path,size,mtime_ns):
     import json,subprocess
-    data=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','V:0','-show_streams','-of','json',str(source)],timeout=20))
-    video=data['streams'][0]
+    data=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','V:0','-show_streams','-of','json',path],timeout=20))
+    return data['streams'][0]
+
+def _video_stream(source):
+    from pathlib import Path
+    path=Path(source).resolve();stat=path.stat()
+    return _probe_video(str(path),stat.st_size,stat.st_mtime_ns)
+
+def high_frame_rate(source):
+    """Only move the frame-rate conversion ahead of scaling for a confirmed
+    high-rate stream. Unknown/variable/check-failed rates stay unchanged."""
+    import subprocess
+    from fractions import Fraction
+    try:
+        stream=_video_stream(source)
+        avg=float(Fraction(stream.get('avg_frame_rate','0/1')))
+        nominal=float(Fraction(stream.get('r_frame_rate','0/1')))
+        return math.isfinite(avg) and avg>=40 and abs(avg-nominal)<.5
+    except (OSError,ValueError,TypeError,ZeroDivisionError,KeyError,IndexError,subprocess.SubprocessError):
+        return False
+
+def _source_dimensions(source):
+    video=_video_stream(source)
     w,h=int(video['width']),int(video['height'])
     rotation=next((x['rotation'] for x in video.get('side_data_list',[]) if 'rotation' in x),video.get('tags',{}).get('rotate',0))
     if round(float(rotation))%180==90:w,h=h,w
     return w,h,video.get('sample_aspect_ratio','1:1')
 
-def _sample_scene(source,start,length,w,h,detector,checkpoint=None):
+def _sample_scene(source,start,length,w,h,detector,checkpoint=None,grayscale=False):
     """One low-resolution sequential decode, including real FFmpeg scene
     cut timestamps, instead of repeatedly seeking through a long GOP."""
     import pathlib,re,subprocess,tempfile,time
@@ -356,11 +378,11 @@ def _sample_scene(source,start,length,w,h,detector,checkpoint=None):
     fps=min(3.,max(1.,180/length))
     sw=320;sh=max(48,round(sw*h/w/2)*2)
     if sh>480:return [],[]
-    stride=sw*sh*3
+    stride=sw*sh*(1 if grayscale else 3)
     with tempfile.TemporaryDirectory(prefix='slop-visual-') as temp:
         root=pathlib.Path(temp);raw=root/'samples.rgb';marks=root/'cuts.txt'
         graph=(f'[0:V:0]scale={sw}:{sh}:flags=fast_bilinear,setpts=PTS-STARTPTS,split[look][cut];'
-               f'[look]fps={fps:.6f},format=rgb24[samples];'
+               f"[look]fps={fps:.6f},format={'gray' if grayscale else 'rgb24'}[samples];"
                "[cut]select='gt(scene,0.25)',metadata=mode=print:key=lavfi.scene_score:file=cuts.txt[marks]")
         args=['ffmpeg','-nostdin','-v','error','-y','-ss',f'{start:.6f}','-t',f'{length:.6f}','-threads','2','-i',str(pathlib.Path(source).resolve()),
               '-filter_complex_threads','2','-filter_complex',graph,'-map','[samples]','-an','-c:v','rawvideo','-threads:v','1','-f','rawvideo','samples.rgb',
@@ -387,7 +409,7 @@ def _sample_scene(source,start,length,w,h,detector,checkpoint=None):
                 if len(data)!=stride:return [],[]
                 t=i/fps;i+=1
                 if t>=length:break
-                frame=np.frombuffer(data,dtype=np.uint8).reshape(sh,sw,3)
+                frame=np.frombuffer(data,dtype=np.uint8).reshape((sh,sw) if grayscale else (sh,sw,3))
                 faces=tuple(detector(frame))
                 found.append(Observation(t,faces))
         cuts=[float(x) for x in re.findall(r'pts_time:([-+0-9.]+)',marks.read_text(encoding='utf-8',errors='replace'))] if marks.exists() else []
@@ -406,10 +428,10 @@ def inspect_adaptive(source,start,length,checkpoint=None,caption_margin=430):
         cascade=_detector()
         if cascade.empty():return context_plan(length,'optional face model unavailable; whole scene')
         def detect(frame):
-            gray=cv2.equalizeHist(cv2.cvtColor(frame,cv2.COLOR_RGB2GRAY))
+            gray=cv2.equalizeHist(frame)
             fw,fh=gray.shape[1],gray.shape[0]
             return (Face(x/fw,y/fh,(x+bw)/fw,(y+bh)/fh) for x,y,bw,bh in cascade.detectMultiScale(gray,scaleFactor=1.13,minNeighbors=5,minSize=(20,20)))
-        obs,cuts=_sample_scene(source,start,length,w,h,detect,checkpoint)
+        obs,cuts=_sample_scene(source,start,length,w,h,detect,checkpoint,grayscale=True)
         return adaptive_plan(w,h,length,obs,cuts,caption_margin)
     except (ValueError,AttributeError,OSError,cv2.error,KeyError,IndexError,subprocess.SubprocessError):
         return context_plan(length,'visual sampling unavailable; whole scene')

@@ -3,7 +3,8 @@
 import argparse, getpass, json, os, pathlib, re, tempfile, time, urllib.request, urllib.error, urllib.parse, hashlib, uuid, secrets, threading, contextlib
 from slop import do_render, load
 from source_cache import SessionSourceCache
-RENDERER_VERSION=13
+from transcript_store import TranscriptStore
+RENDERER_VERSION=14
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 class APIError(RuntimeError):
@@ -216,6 +217,8 @@ def verified_review_source(path,folder,manifest,checkpoint):
     return staged
 
 def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_url=False):
+    job_started=time.monotonic();processing={}
+    ms=lambda start:max(0,round((time.monotonic()-start)*1000))
     requested=secrets.token_hex(32)
     payload=api.request('next','POST',{'claim':requested,'accept_url':bool(allow_url),'renderer_version':RENDERER_VERSION},retry=True)
     j=payload.get('job')
@@ -301,13 +304,19 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
                         if slides:slides[0]['image']=p.name
                     job['slides']=slides
                 out=exports/jid if exports else base/'output'
-                result=do_render(job,base,out,checkpoint=check,recover=True,verified_source=verified_source)
+                processing['acquire']=ms(job_started)
+                saved=None
+                if exports and isinstance(getattr(api,'key',None),str):
+                    scope=hashlib.sha256(('slop-transcripts:'+api.base+':'+api.key).encode()).hexdigest()
+                    saved=TranscriptStore(pathlib.Path(exports)/'.transcript-cache',scope)
+                result=do_render(job,base,out,checkpoint=check,recover=True,verified_source=verified_source,transcript_store=saved,processing_metrics=processing)
                 if source_stamp:
                     after=source.stat()
                     if source_stamp!=(after.st_size,after.st_mtime_ns):raise ValueError('Source changed during rendering; export not uploaded. Queue the stable file again.')
                 folder=out/result
                 manifest=load(folder/'render_manifest.json')
                 fingerprint=hashlib.sha256((folder/'render_manifest.json').read_bytes()).hexdigest()
+            review_started=time.monotonic()
             metadata={m['file']:m for m in manifest['video_outputs']}
             targets=manifest_targets(folder,manifest,j['format'])
             count=len(targets)
@@ -317,18 +326,22 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
             # if necessary. The full 1080×1920 master remains in exports.
             cloud_free=int(payload.get('storage',{}).get('available',40*1024*1024))
             cloud_limit=int(payload.get('storage',{}).get('fileLimit',16*1024*1024))
-            missing=sum(not m.get('asset_id') for m in prior_media) if review_retry else len(targets)
+            import review_copy
+            requested_targets=[p for i,p in enumerate(targets) if not review_retry or not prior_media[i].get('asset_id')]
+            budgets=review_copy.plan_budgets(requested_targets,metadata,cloud_free,cloud_limit) if j.get('export_mode')!='Local only' else {}
+            omitted_storage=0
             for i,path in enumerate(targets):
                 check('Saving output '+str(i+1)+'/'+str(count),85+int(12*i/max(1,count)))
                 previous=prior_media[i] if review_retry else None
                 aid=previous['asset_id'] or None if previous else None
                 rendition=previous.get('rendition','') if aid and previous else ''
-                if not aid and j.get('export_mode')!='Local only' and not warning:
+                if not aid and j.get('export_mode')!='Local only' and path.name not in budgets:
+                    omitted_storage+=1
+                if not aid and j.get('export_mode')!='Local only' and not warning and path.name in budgets:
                     try:
                         upload_path=verified_review_source(path,base,manifest,check) if review_retry else path
                         if path.suffix.lower() in ('.mp4','.webm'):
-                            import review_copy
-                            budget=min(cloud_limit,cloud_free//max(1,missing),review_copy.MAX_COPY)
+                            budget=min(cloud_limit,cloud_free,budgets[path.name])
                             upload_path,rendition=review_copy.make(upload_path,base,budget,lambda:check('Preparing review copy '+str(i+1)+'/'+str(count),85+int(12*i/max(1,count))))
                         aid=api.upload(upload_path,'Rendered from authorized job '+jid+'. Source evidence: '+j['rights'],jid,claim,check,logical_name=path.name if not review_retry or j.get('export_fingerprint') else upload_path.name)
                         if aid:cloud_free=max(0,cloud_free-upload_path.stat().st_size)
@@ -337,7 +350,6 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
                         if isinstance(e,APIError) and e.status in (404,409) and 'lease' in str(e).lower():raise LeaseEnded(str(e))
                         if not exports:raise
                         warning='Cloud upload stopped: '+str(e)[:400]+'. All rendered files are retained locally.'
-                if not previous or not previous.get('asset_id'):missing-=1
                 if aid:uploaded.append(aid)
                 if previous:
                     media.append({**previous,'asset_id':aid or '', 'rendition':rendition if aid else ''})
@@ -346,9 +358,11 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
                 media.append({'asset_id':aid or '', 'title':info.get('title',path.stem)[:160],
                     'caption':info.get('caption',j.get('brief',''))[:4000],'disclosure':j.get('disclosure',''),'duration':info.get('duration',0),
                     'score':info.get('score'),'reason':info.get('reason','')[:240],'framing':info.get('framing','')[:120], 'description':info.get('description','')[:1000], 'hashtags':info.get('hashtags','')[:300], 'post_caption':info.get('post_caption','')[:4000], 'file':path.name[:100], 'rendition':rendition if aid else '', 'clip_profile':info.get('clip_profile',j.get('clip_profile','Universal'))[:40], 'hook':str(info.get('hook',''))[:130], 'edit_notes':str(info.get('edit_notes',''))[:400], **{k:info[k] for k in ('source_start','source_end','boundary_confidence','quality_flags','signals','shot_plan','clip_strategy','editorial_version') if k in info}})
+            if omitted_storage and not warning:warning=f'Private storage could not fit {omitted_storage} output(s). Higher-priority candidates synced where space allowed; all rendered files are retained locally.'
             state='Ready' if count and count==len(uploaded) else 'Local ready' if count and exports else 'Failed'
+            processing['review_upload']=ms(review_started);processing['total']=ms(job_started)
             check('Finalizing',99);finishing=True
-            api.request('finish','POST',{'job_id':jid,'claim':claim,'status':state,'outputs':uploaded,'local_count':count if exports else 0,'export_folder':relative,'media':media,'failure':warning,'source_title':job['title'] if j.get('youtube_url') else '', 'export_fingerprint':fingerprint if exports else ''},retry=True)
+            api.request('finish','POST',{'job_id':jid,'claim':claim,'status':state,'outputs':uploaded,'local_count':count if exports else 0,'export_folder':relative,'media':media,'failure':warning,'source_title':job['title'] if j.get('youtube_url') else '', 'export_fingerprint':fingerprint if exports else '',**({'processing_ms':processing} if not review_retry else {})},retry=True)
         print('Completed job:',jid,state,'local folder:',relative,flush=True)
     except LeaseEnded as e:print('Stopped:',jid,str(e),flush=True)
     except Exception as e:

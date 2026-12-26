@@ -44,7 +44,7 @@ const fields={
  ledger:[['name','Entry / payout','text',1],['direction','Cash direction','select',['Income','Expense','Refund']],['campaign_id','Campaign','ref','campaign'],['product_id','Product','ref','product'],['affiliate_id','Affiliate offer','ref','affiliate'],['ugc_id','UGC deal','ref','ugc'],['post_id','Attributed post','ref','post'],['network','Network (optional)','text'],['transaction_id','Network transaction ID','text'],['amount_cents','Amount ($)','money'],['status','Status','select',['Pending','Settled','Reversed']],['date','Date','date',1],['reference','Reference','text'],['notes','Notes','textarea']]
 };
 const names={product:'product',affiliate:'offer',ugc:'UGC deal',deliverable:'deliverable',channel:'account',campaign:'campaign',partner:'partner',post:'post',job:'job',ledger:'entry'};
-const descriptions={commerce:'Approved products, affiliate offers and measured returns.',ugc:'Signed terms, deliverables, revision limits and collected fees.',overview:'Your production, distribution and revenue.',assets:'Upload authorized footage, photos and finished media.',job:'Turn authorized long-form footage into edited short videos.',post:'Organize the publishing queue and record actual posts.',campaign:'Manage payout offers and submission requirements.',partner:'Keep partnership terms and contact references in one place.',channel:'Track profiles and connect supported accounts.',ledger:'Record actual pending, settled and reversed payouts.',team:'Issue one-time access keys for separate partner workspaces.'};
+const descriptions={commerce:'Approved products, affiliate offers and measured returns.',ugc:'Signed terms, deliverables, revision limits and collected fees.',overview:'Your production, distribution and revenue.',assets:'Upload authorized footage, photos and finished media.',job:'Turn authorized long-form footage into edited short videos.',post:'Track YouTube deliveries, verify their latest status, and record business results.',campaign:'Manage payout offers and submission requirements.',partner:'Keep partnership terms and contact references in one place.',channel:'Track profiles and connect supported accounts.',ledger:'Record actual pending, settled and reversed payouts.',team:'Issue one-time access keys for separate partner workspaces.'};
 function toast(text,error=false){clearTimeout(noticeTimer);note.textContent=text;note.className='show'+(error?' error':'');noticeTimer=setTimeout(()=>note.className='',3500)}
 async function api(path,opts={}){
  const headers={...opts.headers};let body=opts.body;
@@ -61,7 +61,7 @@ async function api(path,opts={}){
 async function safeRequest(path,opts){
  for(let i=0;i<3;i++)try{return await api(path,opts)}catch(e){if(i===2||(e.status&&![408,429,500,502,503,504].includes(e.status)))throw e;await new Promise(r=>setTimeout(r,500*(i+1)))}
 }
-let version=0, reviewSession=null;
+let version=0, reviewSession=null, tracker=null, trackerLoading=false, trackerError='', trackerFilter='All', trackerChannel='', trackerPage=0;
 const reviewDrafts=new Map();
 async function refresh(){const v=++version,r=await api('workspace');if(v!==version)return;me=r.me;for(const k of Object.keys(state))if(Object.hasOwn(r,k))state[k]=r[k]}
 async function poll(){
@@ -115,7 +115,7 @@ function listing(k){
   if(!r.length)return empty('No matching jobs','Choose a different status or search.');
   const total=r.length,perPage=25,pages=Math.ceil(total/perPage);jobPage=Math.max(0,Math.min(jobPage,pages-1));
   const current=r.slice(jobPage*perPage,(jobPage+1)*perPage);
-  const details=x=>status(x.status)+(x.status==='Rendering'?'<small>'+h(x.stage||'Preparing')+' · '+Math.min(99,Math.max(0,x.progress||0))+'%</small><div class="progress job-progress"><i style="width:'+Math.min(99,Math.max(0,x.progress||0))+'%"></i></div>':x.status==='Queued'&&(x.required_renderer_version||0)>(state.device.renderer_version||0)?'<small>Waiting for renderer V'+x.required_renderer_version+'+</small>':x.local_count?'<small>'+x.local_count+' local · '+x.output_count+' cloud</small>':'');
+  const details=x=>status(x.status)+(Number.isFinite(x.processing_ms?.total)?'<small>'+h(timingText(x.processing_ms.total))+' processing</small>':'')+(x.status==='Rendering'?'<small>'+h(x.stage||'Preparing')+' · '+Math.min(99,Math.max(0,x.progress||0))+'%</small><div class="progress job-progress"><i style="width:'+Math.min(99,Math.max(0,x.progress||0))+'%"></i></div>':x.status==='Queued'&&(x.required_renderer_version||0)>(state.device.renderer_version||0)?'<small>Waiting for renderer V'+x.required_renderer_version+'+</small>':x.local_count?'<small>'+x.local_count+' local · '+x.output_count+' cloud</small>':'');
   return table(['Job','Format','Status','Updated','Actions'],current.map(x=>row([cell(x.title,x.failure||x.offer_id),h(x.format==='clip'?(x.clip_profile||'Universal'):x.format),details(x),date(x.updated),'<div class="actions">'+(x.media_count||x.export_folder?button('Outputs','job-outputs',{id:x.id,small:true}):'')+(x.output_count?button('Review','review-publish',{id:x.id,small:true,primary:true}):'')+(x.format==='clip'&&['Ready','Local ready','Failed','Canceled'].includes(x.status)?button('Re-cut','recut',{id:x.id,small:true}):'')+jobActions(x)+'</div>'])))+
   '<div class="pagination"><span class="minor">'+(jobPage*perPage+1)+'–'+Math.min(total,(jobPage+1)*perPage)+' of '+total+'</span><div class="actions">'+(jobPage>0?button('Previous','job-prev',{small:true}):'')+(jobPage+1<pages?button('Next','job-next',{small:true}):'')+'</div></div>';
  }
@@ -156,10 +156,10 @@ async function setupYoutube(){
 }
 function team(){const members=state.members.length?table(['Partner','Joined','Access','Actions'],state.members.map(x=>row([h(x.name),date(x.created),status(x.disabled?'Suspended':'Active'),button(x.disabled?'Restore':'Suspend','toggle-member',{id:x.id,small:true,danger:!x.disabled})]))):empty('No partner accounts','Partners appear here after accepting an invitation.');const invites=state.invites.length?table(['Invitee','Created','Expires','Status','Actions'],state.invites.map(i=>row([h(i.name),date(i.created),date(i.expires),status(i.used?'Used':i.expires<Date.now()?'Expired':'Open'),!i.used?button('Revoke','revoke-invite',{id:i.id,small:true,danger:true}):'—']))):empty('No invitations','Invite partners to their own isolated workspaces.',button('Create invitation','invite',{primary:true}));return title('Access',button('Create invitation','invite',{primary:true,icon:'plus'}))+panel('Partner accounts',members)+'<div class="section-space">'+panel('Invitations',invites)+'</div>'}
 function search(){return '<input class="search" id="search" aria-label="Search items" placeholder="Search…" value="'+h(filter)+'">'}
-const updaterLink=()=>'<a class="button primary" href="'+P+'/api/renderer-update" download="SLOP_Update_13.cmd">Download Windows update</a>';
+const updaterLink=()=>'<a class="button primary" href="'+P+'/api/renderer-update" download="SLOP_Update_14.cmd">Download Windows update</a>';
 function deviceStrip(){
- const online=state.device.online,connected=state.device.connected,auto=state.preset.enabled,needsUpdate=connected&&(state.device.renderer_version||0)<13;
- return '<div class="device-info"><span class="signal '+(online?'online':'')+'"></span><div><strong>'+(online?'Renderer online':connected?'Renderer offline':'Renderer not connected')+'</strong><small>'+(auto?(state.device.allow_auto&&online?'Auto clipping enabled':'Automation waiting for an opted-in renderer'):'Automatic inbox clipping is off')+(me.role==='owner'?' · '+(needsUpdate?'Renderer update required for adaptive editing':state.device.allow_url?'URL imports enabled · V'+state.device.renderer_version:'URL imports waiting for opt-in'):'')+'</small></div></div><div class="actions">'+button(auto?'Manage automation':'Set up automation','automation',{primary:auto,small:true})+button(connected?'Renderer settings':'Connect renderer','renderer',{small:true})+(needsUpdate?updaterLink():'')+'</div>'
+ const online=state.device.online,connected=state.device.connected,auto=state.preset.enabled,needsUpdate=connected&&(state.device.renderer_version||0)<14;
+ return '<div class="device-info"><span class="signal '+(online?'online':'')+'"></span><div><strong>'+(online?'Renderer online':connected?'Renderer offline':'Renderer not connected')+'</strong><small>'+(auto?(state.device.allow_auto&&online?'Auto clipping enabled':'Automation waiting for an opted-in renderer'):'Automatic inbox clipping is off')+(me.role==='owner'?' · '+(needsUpdate?'V14 renderer update required for new editorial jobs':state.device.allow_url?'URL imports enabled · V'+state.device.renderer_version:'URL imports waiting for opt-in'):'')+'</small></div></div><div class="actions">'+button(auto?'Manage automation':'Set up automation','automation',{primary:auto,small:true})+button(connected?'Renderer settings':'Connect renderer','renderer',{small:true})+(needsUpdate?updaterLink():'')+'</div>'
 }
 function inboxRows(){
  const list=state.local.slice(0,100);
@@ -168,7 +168,7 @@ function inboxRows(){
 function queueStats(){return [['Queued','Queued'],['Rendering','Rendering'],['Ready','Ready'],['Failed','Failed']].map(([label,key])=>'<button type="button" class="queue-stat '+(jobFilter===key?'selected':'')+'" data-action="job-filter" data-id="'+key+'"><small>'+label+'</small><strong>'+state.job.filter(x=>key==='Ready'?['Ready','Local ready'].includes(x.status):x.status===key).length+'</strong></button>').join('')}
 function production(){
  const filterOpts=['All','Queued','Rendering','Ready','Failed','Canceled'].map(x=>'<option'+(x===jobFilter?' selected':'')+'>'+x+'</option>').join('');
- return title('Production',button('Review & publish','review-publish',{primary:true})+button('Refresh','refresh')+button('New slide / promo','new',{kind:'job'})+button('Batch clips','batch',{icon:'plus'})+(me.role==='owner'?button('Clip a link','url-clips',{primary:true,icon:'plus'}):''))+
+ return title('Production',button('Review & publish','review-publish',{primary:true})+button('Track uploads','go',{id:'post'})+button('Refresh','refresh')+button('New slide / promo','new',{kind:'job'})+button('Batch clips','batch',{icon:'plus'})+(me.role==='owner'?button('Clip a link','url-clips',{primary:true,icon:'plus'}):''))+
  '<div class="device-strip" id="device-strip">'+deviceStrip()+'</div><div class="queue-stats" id="queue-stats">'+queueStats()+'</div>'+
  '<section class="panel"><div class="panel-head queue-head"><h2>Production queue <small id="sync-status">Synced</small></h2><div class="actions"><select class="search queue-filter" id="job-filter" aria-label="Filter jobs">'+filterOpts+'</select>'+search()+'</div></div><div id="job-list">'+listing('job')+'</div></section>'+
  '<section class="panel section-space"><div class="panel-head"><h2>Local inbox</h2>'+button('Batch from inbox','batch',{id:'all-local',small:true})+'</div><div class="inbox-scroll" id="inbox-list">'+inboxRows()+'</div></section>';
@@ -256,7 +256,7 @@ async function jobOutputs(id){
  const j=await api('records/job/'+id);if(!j)return;
  const rows=(j.media||[]).map((m,index)=>'<div class="listrow"><div><strong>'+h(m.title)+'</strong><small>'+h(m.duration?m.duration+' sec':'Media')+' · '+(m.asset_id?h(m.rendition||'Cloud'):'Local only')+(Number.isFinite(m.score)?' · Editorial '+m.score+'/100':'')+'</small>'+(m.reason?'<small>'+h(m.reason)+'</small>':'')+(m.framing?'<small>'+h(m.framing)+'</small>':'')+(m.clip_profile?'<small>'+h(m.clip_profile)+'</small>':'')+(m.edit_notes?'<small>'+h(m.edit_notes)+'</small>':'')+(m.description?'<small>'+h(m.description)+'</small>':'')+(m.hashtags?'<small>'+h(m.hashtags)+'</small>':'')+(m.file?'<small>'+h(m.file)+'</small>':'')+'</div>'+'<div class="actions">'+(m.asset_id?button('Review','review-publish',{id:m.asset_id,kind:'asset',small:true}):'')+button('Copy text','copy-clip',{id:j.id+':'+index,small:true})+button('Draft post','draft-post',{id:j.id+':'+index,small:true})+'</div></div>').join('');
  const missing=(j.media||[]).some(m=>!m.asset_id);
- openModal('Rendered outputs',(j.export_folder?'<p class="form-note">On your renderer computer:</p><div class="key">exports/'+h(j.export_folder)+'</div>':'')+(j.failure?'<p class="form-error">'+h(j.failure)+'</p>':'')+rows+'<div class="modal-footer">'+button('Done','close')+(j.format==='clip'&&['Ready','Local ready','Failed','Canceled'].includes(j.status)?button('Re-cut','recut',{id:j.id,small:true}):'')+(j.export_folder&&missing&&['Local ready','Failed'].includes(j.status)?button('Restore review copies','retry-review',{id:j.id,small:true}):'')+((j.media||[]).some(m=>m.asset_id)?button('Review & publish','review-publish',{id:j.id,primary:true}):'')+'</div>')
+ openModal('Rendered outputs',timingPanel(j.processing_ms)+(j.export_folder?'<p class="form-note">On your renderer computer:</p><div class="key">exports/'+h(j.export_folder)+'</div>':'')+(j.failure?'<p class="form-error">'+h(j.failure)+'</p>':'')+rows+'<div class="modal-footer">'+button('Done','close')+(j.format==='clip'&&['Ready','Local ready','Failed','Canceled'].includes(j.status)?button('Re-cut','recut',{id:j.id,small:true}):'')+(j.export_folder&&missing&&['Local ready','Failed'].includes(j.status)?button('Restore review copies','retry-review',{id:j.id,small:true}):'')+((j.media||[]).some(m=>m.asset_id)?button('Review & publish','review-publish',{id:j.id,primary:true}):'')+'</div>')
 }
 function commercePromoModal(key){
  const [kind,id]=key.split(':'),row=state[kind]?.find(x=>x.id===id);if(!row)return;
@@ -300,9 +300,69 @@ function receiptRow(p){
  const visibility=p.privacy?' · '+p.privacy+(p.requested_privacy!==p.privacy?' (requested '+p.requested_privacy+')':''):'';
  return '<div class="listrow"><div><strong>'+h(p.title)+'</strong><small>'+h((p.account||'YouTube')+visibility+(p.upload_status?' · '+p.upload_status:''))+'</small>'+(p.failure?'<small>'+h(p.failure)+'</small>':'')+'</div><div class="actions">'+status(p.status)+(p.url?link(p.url,'Open video'):'')+'</div></div>'
 }
+const timingText=ms=>ms>=60000?(ms/60000).toFixed(1)+' min':(ms/1000).toFixed(1)+' s';
+function timingPanel(t){
+ const labels={acquire:'Source',transcribe:'Transcription',select:'Selection',render:'Rendering',review_upload:'Review upload',total:'Total'};
+ const times=Object.entries(labels).filter(([k])=>Number.isFinite(t?.[k])).map(([k,l])=>'<div class="listrow">'+h(l)+'<span class="mono">'+h(timingText(t[k]))+'</span></div>').join('');
+ return times?'<details><summary>Processing times'+(Number.isFinite(t.total)?' · '+h(timingText(t.total)):'')+'</summary>'+times+(t.transcript_cache_hit?'<p class="minor">Reused cached transcript.</p>':'')+'</details>':''
+}
+const checkTime=t=>t?new Date(t).toLocaleString():'—';
+function trackerStatus(p){
+ const o=p.observation;
+ if(o?.sync_status==='verified'){
+  if(['failed','rejected','deleted'].includes(o.upload_status)||['failed','terminated'].includes(o.processing_status))return 'Failed';
+  if(o.processing_status==='succeeded'||o.upload_status==='processed')return 'Ready';
+  if(o.processing_status==='processing'||o.upload_status==='uploaded')return 'Processing';
+  return 'Verified'
+ }
+ if(o?.sync_status==='error'||o?.sync_status==='unavailable'||p.status==='Needs check'||p.status==='Sending')return 'Needs check';
+ if(!p.connected)return 'Disconnected';
+ return 'Not checked'
+}
+function trackerSlice(){
+ const receipts=tracker?.receipts||[],rows=receipts.filter(p=>(!trackerChannel||p.channel===trackerChannel)&&(trackerFilter==='All'||trackerStatus(p)===trackerFilter));
+ const pageCount=Math.max(1,Math.ceil(rows.length/20));trackerPage=Math.max(0,Math.min(trackerPage,pageCount-1));
+ return {rows,current:rows.slice(trackerPage*20,(trackerPage+1)*20),pageCount}
+}
+async function loadUploadTracker(){
+ if(trackerLoading)return;
+ trackerLoading=true;trackerError='';if(page==='post')render();
+ try{tracker=await api('upload-tracker')}catch(err){trackerError=err.message}
+ finally{trackerLoading=false;if(page==='post')render()}
+}
+async function syncUploadTracker(){
+ if(trackerLoading)return;
+ const receipts=trackerSlice().current.filter(p=>p.connected&&p.video_id);
+ if(!receipts.length)return;
+ if(new Set(receipts.map(p=>p.channel)).size>8){toast('Filter to one account before refreshing.',true);return}
+ trackerLoading=true;trackerError='';if(page==='post')render();
+ try{tracker=await api('upload-tracker/refresh',{method:'POST',body:{ids:receipts.map(p=>p.key)}});toast('YouTube status refresh completed. Review any errors below.')}
+ catch(err){trackerError=err.message;if(err.status===429)try{tracker=await api('upload-tracker')}catch{} }
+ finally{trackerLoading=false;if(page==='post')render()}
+}
+function providerCounter(v){return v==null?'—':/^[0-9]+$/.test(String(v))?String(v).replace(/\B(?=(\d{3})+(?!\d))/g,','):'—'}
+function trackerRow(p){
+ const o=p.observation||{},current=o.sync_status==='verified',stale=!current&&!!o.observed_at;
+ const privacy=current&&o.privacy?o.privacy:p.receipt_privacy? p.receipt_privacy+' (receipt)':'Unknown';
+ return row([
+  cell(o.title||p.title||'Upload',p.account)+'<small>'+h(p.receipt_timestamp)+' '+h(checkTime(p.receipt_at))+'</small>'+status(p.status),
+  status(trackerStatus(p))+'<small>'+h(current?[o.upload_status,o.processing_status].filter(Boolean).join(' / ')||'Status fields unavailable':o.message||(!p.connected?'Reconnect this channel to check status.':p.video_id?'Refresh to verify with YouTube.':'No confirmed video ID. Check Studio.'))+'</small>'+(o.failure_reason&&current?'<small>'+h(o.failure_reason)+'</small>':'')+(o.checked_at?'<small>Checked '+h(checkTime(o.checked_at))+'</small>':'')+(p.failure?'<small>'+h(p.failure)+'</small>':''),
+  cell(privacy,p.requested_privacy&&p.requested_privacy!==(current?o.privacy:p.receipt_privacy)?'Requested '+p.requested_privacy:'')+(current&&o.published_at?'<small>YouTube date '+h(checkTime(o.published_at))+'</small>':''),
+  '<span class="mono">'+h(providerCounter(o.view_count))+' / '+h(providerCounter(o.like_count))+' / '+h(providerCounter(o.comment_count))+'</span>'+(o.observed_at?'<small>'+(stale?'Last known · ':'As of ')+h(checkTime(o.observed_at))+'</small>':'<small>Not observed</small>'),
+  '<div class="actions">'+(p.url?link(p.url,'Watch'):'')+(p.studio_url?link(p.studio_url,'Studio'):link('https://studio.youtube.com/','Check Studio'))+'</div>'
+ ])
+}
+function trackingPanel(){
+ if(!tracker)return panel('YouTube upload tracker',trackerLoading?'<div class="loading" role="status">Loading upload receipts…</div>':(trackerError?'<div class="panel-body"><p class="form-error" role="alert">'+h(trackerError)+'</p>'+button('Load receipts','tracker-load',{small:true})+'</div>':'<div class="panel-body">'+button('Load receipts','tracker-load',{small:true})+'</div>')+(state.publications.length?state.publications.map(receiptRow).join(''):''));
+ const {rows,current,pageCount}=trackerSlice(),receipts=tracker.receipts,channels=[...new Map(receipts.map(p=>[p.channel,p.account])).entries()];
+ const refreshable=current.filter(p=>p.connected&&p.video_id).length;
+ const filters='<div class="panel-body"><div class="actions"><label for="tracker-channel" class="minor">Account</label><select class="search queue-filter" id="tracker-channel"><option value="">All accounts</option>'+channels.map(([id,name])=>'<option value="'+h(id)+'"'+(trackerChannel===id?' selected':'')+'>'+h(name)+'</option>').join('')+'</select><label class="minor" for="tracker-filter">Status</label><select id="tracker-filter" class="search queue-filter">'+['All','Ready','Processing','Failed','Needs check','Not checked','Disconnected','Verified'].map(v=>'<option'+(trackerFilter===v?' selected':'')+'>'+v+'</option>').join('')+'</select></div><p class="minor">Last observed YouTube counts: views / likes / comments. Raw Shorts views are not engaged views, retention or earnings. Observations expire after 7 days. Refresh the visible receipts; at most once per minute for this workspace.'+(tracker.truncated?' Showing latest '+tracker.limit_per_kind+' reviewed and '+tracker.limit_per_kind+' legacy receipts.':'')+'</p>'+
+ (trackerLoading?'<p role="status" class="minor">Checking with YouTube…</p>':'')+(trackerError?'<p class="form-error" role="alert">'+h(trackerError)+'</p>':'')+((tracker.next_refresh_at||0)>Date.now()?'<p class="minor">Next refresh available after '+h(checkTime(tracker.next_refresh_at))+'.</p>':'')+'</div>';
+ const history=rows.length?table(['Video / receipt','YouTube status','Visibility','Views / likes / comments','Open'],current.map(trackerRow))+'<div class="pagination"><span class="minor">'+(trackerPage*20+1)+'–'+Math.min(rows.length,(trackerPage+1)*20)+' of '+rows.length+'</span><div class="actions">'+(trackerPage>0?button('Previous','tracker-prev',{small:true}):'')+(trackerPage+1<pageCount?button('Next','tracker-next',{small:true}):'')+'</div></div>':empty('No matching upload receipts',receipts.length?'Try another status or account.':'Review clips and submit to a connected YouTube account.');
+ return panel('YouTube upload tracker',filters+history,'<div class="actions"><button type="button" class="button sm primary" data-action="tracker-refresh"'+(!refreshable||trackerLoading?' disabled':'')+'>Refresh '+refreshable+' on page</button>'+button('Reload history','tracker-load',{small:true})+'</div>')
+}
 function postsPage(){
- const history=state.publications.length?state.publications.map(receiptRow).join(''):empty('No upload receipts','Review clips and submit to a connected account.');
- return title('Posts',button('New draft','new',{kind:'post'})+button('Review & publish','review-publish',{primary:true}))+panel('Publishing receipts',history)+'<div class="section-space">'+panel('Post records',listing('post'),search())+'</div>';
+ return title('Posts',button('New draft','new',{kind:'post'})+button('Review & publish','review-publish',{primary:true}))+trackingPanel()+'<div class="section-space">'+panel('Manual post records',listing('post'),search())+'</div>';
 }
 function reviewCaption(m){
  let caption=m.post_caption||[m.caption||m.description||'',m.hashtags&&!String(m.caption||'').includes(m.hashtags)?m.hashtags:''].filter(Boolean).join('\n\n');
@@ -337,20 +397,30 @@ function updateReviewSummary(){
 }
 function currentReview(){return reviewSession?.items.find(x=>x.asset.id===reviewSession.active)}
 function activeReviewDraft(){return reviewDrafts.get(reviewSession?.active)}
-function reviewVisible(r){return r.showAll?r.items:r.items.filter(x=>x.generated)}
+function reviewVisible(r){
+ const items=r.showAll?r.items:r.items.filter(x=>x.generated);
+ if(r.queueFilter==='Approved')return items.filter(x=>r.approved.has(x.asset.id));
+ if(r.queueFilter==='Unreviewed')return items.filter(x=>!r.approved.has(x.asset.id));
+ if(r.queueFilter==='Unsubmitted'){
+  const attempts=reviewAttempts(r),channels=reviewChannels().filter(a=>r.accounts.has(a.id));
+  return items.filter(x=>!channels.length||channels.some(c=>!attempts.has(reviewKey(x.asset.id,c.channel))))
+ }
+ return items
+}
 function selectReview(id){const r=reviewSession;if(!r||!reviewVisible(r).some(x=>x.asset.id===id))return;r.active=id;renderReview()}
 function stepReview(delta,approve=false){
  const r=reviewSession,item=currentReview();if(!r||!item)return;
+ const visible=reviewVisible(r),i=visible.findIndex(x=>x.asset.id===r.active);
  if(approve){const d=activeReviewDraft();if(!d?.title.trim()){toast('Add a title before approving this clip.',true);return}r.approved.add(item.asset.id);reviewConfirmReset()}
- const visible=reviewVisible(r),i=visible.findIndex(x=>x.asset.id===r.active),next=visible[i+delta];
+ const next=visible[i+delta];
  if(next)r.active=next.asset.id;
  renderReview()
 }
 const shotLabel=mode=>({'speaker':'Speaker','context':'Full scene','facecam+context':'Face + context','portrait':'Portrait'}[mode]||'Scene');
-function reviewAttention(x){const m=x.metadata||{};return m.editorial_version===13&&(m.boundary_confidence==null||m.boundary_confidence<70||!!m.quality_flags?.length)}
+function reviewAttention(x){const m=x.metadata||{};return [13,14].includes(m.editorial_version)&&(m.boundary_confidence==null||m.boundary_confidence<70||!!m.quality_flags?.length)}
 const clipTime=s=>{const n=Math.max(0,Math.floor(Number(s)||0));return n>=3600?Math.floor(n/3600)+':'+String(Math.floor(n/60)%60).padStart(2,'0')+':'+String(n%60).padStart(2,'0'):Math.floor(n/60)+':'+String(n%60).padStart(2,'0')};
 function clipDiagnostics(m,item){
- if(m.editorial_version!==13)return '';
+ if(![13,14].includes(m.editorial_version))return '';
  const signals=m.signals||{},labels={hook:'Opening',payoff:'Payoff',coherence:'Story',pacing:'Pacing',boundary:'Speech edges'};
  const meters=Object.entries(labels).filter(([k])=>Number.isFinite(signals[k])).map(([k,label])=>'<div class="edit-meter"><span>'+h(label)+'</span><meter min="0" max="100" value="'+Math.max(0,Math.min(100,signals[k]))+'"></meter><small>'+Math.round(signals[k])+'</small></div>').join('');
  const focus=Number.isFinite(m.source_start)&&Number.isFinite(m.source_end)&&m.source_end>m.source_start;
@@ -364,32 +434,32 @@ function renderReview(){
  if(!visible.some(x=>x.asset.id===r.active))r.active=visible[0]?.asset.id||'';
  const item=currentReview(),accounts=reviewChannels(),attempts=reviewAttempts(r),tracked=state.channel.filter(x=>x.platform!=='YouTube');
  const n=visible.findIndex(x=>x.asset.id===r.active),generated=r.items.filter(x=>x.generated).length;
- const top='<div class="review-top"><span class="minor">'+generated+' rendered clip'+(generated===1?'':'s')+(r.items.length!==generated?' · '+(r.items.length-generated)+' other uploaded video'+(r.items.length-generated===1?'':'s'):'')+'</span>'+(!r.scopeJob&&!r.scopeAsset&&r.items.length!==generated?button(r.showAll?'Show rendered clips only':'Include other uploaded videos','review-toggle-media',{small:true}):'')+'</div>';
+ const top='<div class="review-top"><span class="minor">'+r.approved.size+' approved · '+generated+' rendered clip'+(generated===1?'':'s')+(r.items.length!==generated?' · '+(r.items.length-generated)+' other uploaded video'+(r.items.length-generated===1?'':'s'):'')+'</span>'+'<select id="review-queue-filter" class="search queue-filter" aria-label="Filter review queue">'+['All','Unreviewed','Approved','Unsubmitted'].map(v=>'<option'+((r.queueFilter||'All')===v?' selected':'')+'>'+v+'</option>').join('')+'</select>'+(!r.scopeJob&&!r.scopeAsset&&r.items.length!==generated?button(r.showAll?'Show rendered clips only':'Include other uploaded videos','review-toggle-media',{small:true}):'')+'</div>';
  const queue=visible.map((x,i)=>{const a=x.asset,draft=reviewDrafts.get(a.id),sent=accounts.filter(c=>attempts.has(reviewKey(a.id,c.channel))).length;return '<button type="button" data-action="review-open" data-id="'+h(a.id)+'" aria-current="'+(a.id===r.active?'true':'false')+'"><strong>'+h(draft.title||a.name)+'</strong><small>'+(r.approved.has(a.id)?'Approved':x.generated?(reviewAttention(x)?'Check recommended':'Not reviewed'):'Manual upload')+(sent?' · '+sent+' prior account attempt'+(sent===1?'':'s'):'')+'</small></button>'}).join('');
  let editor='';
  if(item){
   const a=item.asset,m=item.metadata||{},draft=activeReviewDraft(),src=P+'/api/assets/'+h(a.id)+'/file';
   const receipts=accounts.map(c=>{const p=attempts.get(reviewKey(a.id,c.channel));return p?'<li>'+h(c.title)+' · '+status(p.status)+(p.video_id? ' · '+link('https://www.youtube.com/watch?v='+encodeURIComponent(p.video_id),'Open video'):'')+'</li>':''}).filter(Boolean).join('');
-  const quality=[m.duration?m.duration+' sec':'',size(a.size),m.rendition||'',Number.isFinite(m.score)?(m.editorial_version===13?'Editorial quality ':'Legacy editorial score ')+m.score+'/100':'',m.framing||'',m.clip_profile||''].filter(Boolean).join(' · ');
+  const quality=[m.duration?m.duration+' sec':'',size(a.size),m.rendition||'',Number.isFinite(m.score)?([13,14].includes(m.editorial_version)?'Editorial quality ':'Legacy editorial score ')+m.score+'/100':'',m.framing||'',m.clip_profile||''].filter(Boolean).join(' · ');
   editor='<article class="review-card"><div class="review-controls"><strong>Clip '+(n+1)+' of '+visible.length+'</strong><div class="actions">'+(n>0?button('Previous','review-prev',{small:true}):'')+(n+1<visible.length?button('Next','review-next',{small:true}):'')+'</div></div><p class="review-meta">'+h(quality)+'</p>'+(m.rendition&&/review/i.test(m.rendition)?'<p class="review-notice">This is the exact cloud review copy submitted to YouTube. The full-quality master is on your renderer.</p>':'')+'<div class="review-editor"><video controls playsinline preload="metadata" src="'+src+'"></video><div class="review-copy-fields"><div class="field"><label for="review-title">Title</label><input id="review-title" name="review_title" maxlength="100" value="'+h(draft.title)+'"></div><div class="field"><label for="review-description">Description and hashtags</label><textarea id="review-description" name="review_description" maxlength="4000">'+h(draft.description)+'</textarea></div>'+(m.disclosure?'<p class="review-meta">Required disclosure: '+h(m.disclosure)+'</p>':'')+'<label class="check"><input type="checkbox" name="review_paid"'+(draft.paid?' checked':'')+'> Paid promotion</label><div class="actions">'+button('Copy caption','review-copy-text',{small:true})+button('Save text','review-save-text',{small:true})+'<a class="button sm" href="'+src+'" download="'+h(a.name)+'">Save MP4</a></div></div></div>'+(m.reason?'<p class="review-meta">'+h(m.reason)+'</p>':'')+clipDiagnostics(m,item)+(receipts?'<div class="review-notice"><strong>Previous account attempts</strong><ul>'+receipts+'</ul>These destinations cannot be submitted again here.</div>':'')+'<div class="review-controls"><label class="check"><input type="checkbox" name="review_approved"'+(r.approved.has(a.id)?' checked':'')+'> I reviewed and approve this clip and its text.</label>'+button(n+1<visible.length?'Approve & next':'Approve clip','review-approve-next',{primary:true,small:true})+'</div></article>';
  }else{
   const local=r.scopeJob?state.job.find(j=>j.id===r.scopeJob):null;
-  editor='<div class="review-card"><strong>No cloud review videos yet</strong><p class="form-note">'+(local?.export_folder?'The local master is preserved. Restore review copies to upload available clips without re-rendering.':'Generate clips using Cloud and local, or upload a finished MP4. Other uploaded media can be included explicitly.')+'</p>'+(local?.export_folder&&['Local ready','Failed'].includes(local.status)?button('Restore review copies','retry-review',{id:local.id,primary:true}):'')+'</div>'
+  editor=r.items.length&&r.queueFilter!=='All'?'<div class="review-card"><strong>No clips match this filter.</strong><p class="form-note">Switch to All to see every available clip.</p></div>':'<div class="review-card"><strong>No cloud review videos yet</strong><p class="form-note">'+(local?.export_folder?'The local master is preserved. Restore review copies to upload available clips without re-rendering.':'Generate clips using Cloud and local, or upload a finished MP4. Other uploaded media can be included explicitly.')+'</p>'+(local?.export_folder&&['Local ready','Failed'].includes(local.status)?button('Restore review copies','retry-review',{id:local.id,primary:true}):'')+'</div>'
  }
  const pairs=reviewPlan(r),dest=accounts.length?'<section class="review-destinations"><h3>Publish to authorized accounts</h3><div class="source-choices">'+accounts.map(a=>'<label class="check"><input type="checkbox" name="review_account" value="'+h(a.id)+'"'+(r.accounts.has(a.id)?' checked':'')+'> '+h(a.title)+' · YouTube</label>').join('')+'</div><div class="split"><div class="field"><label for="review-privacy">Visibility</label><select id="review-privacy" name="review_privacy"><option value="">Select visibility</option>'+['public','unlisted','private'].map(v=>'<option value="'+v+'"'+(r.privacy===v?' selected':'')+'>'+(v[0].toUpperCase()+v.slice(1))+'</option>').join('')+'</select></div><div class="field"><label for="review-audience">Made for kids?</label><select id="review-audience" name="review_audience"><option value="">Select audience</option><option value="yes"'+(r.audience==='yes'?' selected':'')+'>Yes</option><option value="no"'+(r.audience==='no'?' selected':'')+'>No</option></select></div></div><p class="review-summary" id="review-summary" aria-live="polite">'+h(reviewCount(r))+'</p><label class="check"><input type="checkbox" name="review_confirm"'+(r.confirm?' checked':'')+'> I confirm the approved clips, selected destinations, audience, visibility, rights and disclosures.</label><p class="form-note">Prior attempts are excluded. Any uncertain provider response stops the batch. A public request is not a guarantee of public visibility.</p><p id="publish-progress" class="minor" aria-live="polite"></p><p id="form-error" class="form-error" role="alert">'+h(r.error||'')+'</p><div class="modal-footer">'+button('Done','close')+'<button id="review-submit" class="button primary" type="submit"'+(reviewCanSubmit(r)?'':' disabled')+'>'+(pairs.jobs.length?'Submit '+pairs.jobs.length+' to YouTube':'Submit approved clips')+'</button></div></section>':'<section class="review-destinations"><h3>No authorized publishing account</h3><p class="form-note">You can review, save MP4 and copy the text now. '+(me.youtube?'Connect your YouTube channel to submit from here.':'YouTube OAuth application setup is required before connecting.')+'</p>'+(me.youtube?button('Connect YouTube','connect-youtube',{primary:true}):me.role==='owner'?button('Set up YouTube','setup-youtube',{primary:true}):'')+'</section>';
  const manual='<details><summary>Manual posting · TikTok, Instagram, Facebook, Snapchat</summary><p class="form-note">Direct posting is not connected for these platforms. Download the current MP4 and caption, then upload with each platform’s official app or website.</p>'+tracked.map(a=>'<div class="listrow"><div>'+cell(a.name,a.platform+' · Manual upload')+'</div>'+link(a.url,'Open profile')+'</div>').join('')+'</details>';
- const results=r.receipts.length?'<details open><summary>'+r.receipts.length+' confirmed upload receipt'+(r.receipts.length===1?'':'s')+'</summary>'+r.receipts.map(receiptRow).join('')+'<p class="form-note">This reflects the provider’s last response, not final processing or monetization.</p>'+button('View all receipts','review-posts',{small:true})+'</details>':r.error?button('View Posts before proceeding','review-posts',{small:true}):'';
+ const results=r.receipts.length?'<details open><summary>'+r.receipts.length+' confirmed upload receipt'+(r.receipts.length===1?'':'s')+'</summary>'+r.receipts.map(receiptRow).join('')+'<p class="form-note">This reflects the provider’s last response, not final processing or monetization.</p>'+button('Track uploads','review-posts',{small:true})+'</details>':r.error?button('View Posts before proceeding','review-posts',{small:true}):'';
  openModal('Review & publish','<form class="review-workbench" data-form="review-publish">'+top+'<div class="review-workspace">'+(queue?'<div class="review-queue" aria-label="Review queue">'+queue+'</div>':'')+editor+'</div>'+results+dest+manual+'</form>');
 }
 async function reviewModal(id,kind){
  const [catalog]=await Promise.all([api('review-catalog'),refresh()]),scopeJob=id&&!kind?id:'',scopeAsset=kind==='asset'?id:'';
  const items=catalog.items.filter(x=>(!scopeJob||x.job_id===scopeJob)&&(!scopeAsset||x.asset.id===scopeAsset));
- if(items.some(x=>x.metadata?.editorial_version===13))items.sort((a,b)=>Number(b.metadata?.editorial_version===13)-Number(a.metadata?.editorial_version===13)||Number(reviewAttention(a))-Number(reviewAttention(b))||(b.metadata?.score??-1)-(a.metadata?.score??-1));
+ if(items.some(x=>[13,14].includes(x.metadata?.editorial_version)))items.sort((a,b)=>Number([13,14].includes(b.metadata?.editorial_version))-Number([13,14].includes(a.metadata?.editorial_version))||Number(reviewAttention(a))-Number(reviewAttention(b))||(b.metadata?.score??-1)-(a.metadata?.score??-1));
  for(const item of items){const a=item.asset,m=item.metadata||{};if(!reviewDrafts.has(a.id))reviewDrafts.set(a.id,{title:(m.title||a.name).slice(0,100),description:reviewCaption(m).slice(0,4000),paid:!!m.disclosure})}
  // Keep drafts only for media currently owned by this session.
  const current=new Set(catalog.items.map(x=>x.asset.id));for(const key of reviewDrafts.keys())if(!current.has(key))reviewDrafts.delete(key);
  const channels=reviewChannels(),selected=kind==='account'?channels.filter(x=>x.id===id):channels.length===1?channels:[];
- reviewSession={items,scopeJob,scopeAsset,submissions:catalog.submissions||[],remaining:catalog.remaining,accounts:new Set(selected.map(x=>x.id)),approved:new Set(),showAll:!!scopeAsset,active:'',privacy:'',audience:'',confirm:false,receipts:[],error:''};
+ reviewSession={items,scopeJob,scopeAsset,submissions:catalog.submissions||[],remaining:catalog.remaining,accounts:new Set(selected.map(x=>x.id)),approved:new Set(),queueFilter:'All',showAll:!!scopeAsset,active:'',privacy:'',audience:'',confirm:false,receipts:[],error:''};
  renderReview()
 }
 function reviewEdit(target){
@@ -406,6 +476,7 @@ function reviewEdit(target){
   default:return;
  }
  reviewConfirmReset();updateReviewSummary();
+ if(target.name==='review_account'&&r.queueFilter==='Unsubmitted'){renderReview();return}
  if(['review_approved','review_title','review_description','review_paid'].includes(target.name)){
   const approved=mc.querySelector?.('[name=review_approved]');if(approved)approved.checked=r.approved.has(r.active);
   const current=mc.querySelector?.('.review-queue button[aria-current=true]');if(current){const a=currentReview()?.asset,d=activeReviewDraft(),strong=current.querySelector('strong'),small=current.querySelector('small');if(strong)strong.textContent=d?.title||a?.name||'';if(small)small.textContent=(r.approved.has(r.active)?'Approved':'Not reviewed')+(reviewChannels().some(c=>reviewAttempts(r).has(reviewKey(r.active,c.channel)))?' · prior attempts':'')}
@@ -426,7 +497,7 @@ document.addEventListener('click',async ev=>{
  if(busy||b.disabled)return;b.disabled=true;
  try{
   if(busy)return;
-  if(action==='go'){page=id;filter='';jobPage=0;jobFilter='All';render();window.scrollTo(0,0)}
+  if(action==='go'){page=id;filter='';jobPage=0;jobFilter='All';render();window.scrollTo(0,0);if(page==='post')await loadUploadTracker()}
   else if(action==='close')modal.close();
   else if(action==='new'||action==='edit')await recordModal(kind,id);
   else if(action==='upload')uploadModal();
@@ -434,7 +505,10 @@ document.addEventListener('click',async ev=>{
   else if(action==='url-clips')urlClipModal();
   else if(action==='recut')await recutModal(id);
   else if(action==='copy-clip'){const [jid,i]=id.split(':');const j=await api('records/job/'+jid),m=j.media?.[Number(i)];if(!m)return;const copy=[m.title,m.post_caption||m.caption].filter(Boolean).join('\n\n');try{await navigator.clipboard.writeText(copy);toast('Publishing copy copied.')}catch{openModal('Publishing copy','<div class="key" style="white-space:pre-wrap">'+h(copy)+'</div>')}}
-  else if(action==='refresh'){await reload();toast('Refreshed.')}
+  else if(action==='refresh'){await reload();if(page==='post')await loadUploadTracker();toast('Refreshed.')}
+  else if(action==='tracker-load')await loadUploadTracker()
+  else if(action==='tracker-prev'||action==='tracker-next'){trackerPage+=action==='tracker-prev'?-1:1;render()}
+  else if(action==='tracker-refresh')await syncUploadTracker()
   else if(action==='job-outputs')await jobOutputs(id);
   else if(action==='review-publish')await reviewModal(id,kind);
   else if(action==='review-open')selectReview(id);
@@ -445,7 +519,7 @@ document.addEventListener('click',async ev=>{
   else if(action==='review-next')stepReview(1);
   else if(action==='review-approve-next')stepReview(1,true);
   else if(action==='review-toggle-media'){const r=reviewSession;r.showAll=!r.showAll;if(!r.showAll){for(const x of r.items)if(!x.generated)r.approved.delete(x.asset.id);reviewConfirmReset()}renderReview()}
-  else if(action==='review-posts'){modal.close();page='post';filter='';await reload()}
+  else if(action==='review-posts'){modal.close();page='post';filter='';await reload();await loadUploadTracker()}
   else if(action==='review-copy-text'){const draft=activeReviewDraft();try{await navigator.clipboard.writeText(draft?.description||'');toast('Caption copied.')}catch{toast('Select and copy the description field, or save it as text.',true)}}
   else if(action==='review-save-text'){const d=activeReviewDraft(),a=currentReview()?.asset;if(d&&a)saveText((a.name.replace(/\.[^.]+$/,'')||'clip')+'-publishing.txt',[d.title,d.description].join('\n\n'))}
   else if(action==='automation')automationModal();
@@ -483,7 +557,7 @@ document.addEventListener('click',async ev=>{
   else if(action==='connect-youtube'){if(!me.youtube){toast('YouTube OAuth setup is not configured by the owner.',true);return}const r=await api('oauth/google/start',{method:'POST'});location.assign(r.url)}
   else if(action==='delete'||action==='delete-asset'||action==='disconnect'){
    if(!confirm(action==='disconnect'?'Disconnect this Google authorization?':'Delete this item? This cannot be undone.'))return;
-   await api(action==='delete'?'records/'+kind+'/'+id:action==='delete-asset'?'assets/'+id:'links/'+id,{method:'DELETE'});await reload();toast('Removed.')
+   await api(action==='delete'?'records/'+kind+'/'+id:action==='delete-asset'?'assets/'+id:'links/'+id,{method:'DELETE'});if(action==='disconnect')tracker=null;await reload();toast('Removed.')
   }else if(action==='logout'){await api('logout',{method:'POST'});location.assign(P)}
  }catch(e){toast(e.message,true)}finally{b.disabled=false}
 });
@@ -499,6 +573,9 @@ document.addEventListener('change',ev=>{
 
  if(['format','caption_mode'].includes(ev.target.name))adjustJobForm(ev.target.closest('form'));
  if(ev.target.name==='source'){const n=mc.querySelectorAll('input[name=source]:checked').length;if(n>12){ev.target.checked=false;toast('Select at most 12 sources.',true)}updateSelection()}
+ if(ev.target.id==='tracker-filter'){trackerFilter=ev.target.value;trackerPage=0;render()}
+ if(ev.target.id==='tracker-channel'){trackerChannel=ev.target.value;trackerPage=0;render()}
+ if(ev.target.id==='review-queue-filter'&&reviewSession){reviewSession.queueFilter=ev.target.value;renderReview()}
  if(ev.target.id==='offer-sort'){offerSort=ev.target.value;render()}
  if(ev.target.id==='job-filter'){jobFilter=ev.target.value;jobPage=0;render()}
 });

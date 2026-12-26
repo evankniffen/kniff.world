@@ -19,8 +19,19 @@ globalThis.document=doc;globalThis.window={scrollTo(){}};globalThis.location={hr
 globalThis.history={replaceState(){}};
 const savedTimeout=globalThis.setTimeout;globalThis.setTimeout=()=>0;
 const catalog={items:[],remaining:10,submissions:[]},published=[];
+const trackFixture={receipts:[
+ {key:'reviewed:fixture1',title:'<script>Receipt',account:'Channel A',channel:'channel-a',status:'Uploaded',receipt_at:Date.now(),receipt_timestamp:'Submitted',requested_privacy:'public',receipt_privacy:'private',connected:true,video_id:'abcdefghijk',url:'https://www.youtube.com/watch?v=abcdefghijk',studio_url:'https://studio.youtube.com/video/abcdefghijk/edit',observation:null},
+ {key:'reviewed:fixture2',title:'Uncertain attempt',account:'Channel B',channel:'channel-b',status:'Needs check',receipt_at:Date.now(),receipt_timestamp:'Submitted',connected:true,video_id:'',observation:null}
+],next_refresh_at:0,truncated:false};
+let trackerRefreshes=0;
 globalThis.fetch=async(url,opts={})=>{calls.push(url);if(url.endsWith('/workspace'))return Response.json(fixture);
  if(url.endsWith('/review-catalog'))return Response.json(catalog);
+ if(url.endsWith('/upload-tracker'))return Response.json(trackFixture);
+ if(url.endsWith('/upload-tracker/refresh')){
+  trackerRefreshes++;assert.deepEqual(JSON.parse(opts.body).ids,['reviewed:fixture1']);
+  trackFixture.receipts[0].observation={sync_status:'verified',checked_at:Date.now(),observed_at:Date.now(),privacy:'public',upload_status:'processed',processing_status:'succeeded',view_count:'12345',like_count:'0',comment_count:null};
+  return Response.json(trackFixture)
+ }
  if(url.endsWith('/reviewed-publish')){
   const account=url.split('/').at(-2),body=JSON.parse(opts.body),channel=fixture.links.find(x=>x.id===account).channel;
   published.push({account,...body});
@@ -97,6 +108,9 @@ try{
  handlers.change({target:{name:'review_confirm',checked:true}});
  await click('review-open','clip-b');
  assert.match(mc.innerHTML,/2 approved · 3 new submissions · 1 prior attempt excluded · 3 remaining/);
+ handlers.change({target:{id:'review-queue-filter',value:'Unreviewed'}});
+ assert.match(mc.innerHTML,/Clip 1 of 1/);assert.match(mc.innerHTML,/Clip C/);
+ handlers.change({target:{id:'review-queue-filter',value:'All'}});await click('review-open','clip-b');
  assert.doesNotMatch(mc.innerHTML,/review-submit[^>]+disabled/);
  const testSubmit=async()=>{
   const original=globalThis.FormData;globalThis.FormData=class{};
@@ -118,5 +132,16 @@ try{
  assert.match(mc.innerHTML,/2 confirmed upload receipts/);assert.match(mc.innerHTML,/private \(requested public\)/);
  assert.match(mc.innerHTML,/0 new submissions · 4 prior attempts excluded · 0 remaining/);
  await click('review-publish','raw','asset');assert.match(mc.innerHTML,/raw source.mp4/);assert.match(mc.innerHTML,/Manual upload/);modal.close();
+ await click('go','post');
+ assert.match(el.innerHTML,/YouTube upload tracker/);assert.match(el.innerHTML,/Manual post records/);
+ assert.match(el.innerHTML,/&lt;script&gt;Receipt/);assert.doesNotMatch(el.innerHTML,/<script>Receipt/);
+ assert.match(el.innerHTML,/Needs check/);assert.match(el.innerHTML,/private \(receipt\)/);
+ assert.equal(trackerRefreshes,0);
+ await click('tracker-refresh');assert.equal(trackerRefreshes,1);
+ assert.match(el.innerHTML,/12,345 \/ 0 \/ —/);assert.match(el.innerHTML,/succeeded/);
+ assert.match(el.innerHTML,/youtube.com\/watch\?v=abcdefghijk/);
+ handlers.change({target:{id:'tracker-filter',value:'Needs check'}});
+ assert.match(el.innerHTML,/Uncertain attempt/);assert.doesNotMatch(el.innerHTML,/12,345/);
+ assert.equal(trackerRefreshes,1);
  console.log('UI SMOKE PASS: production, automation, commerce, review navigation, draft editing, exact destination plan, quota, uncertain batch hold, explicit resume and provider receipts.');
 }finally{globalThis.setTimeout=savedTimeout}
