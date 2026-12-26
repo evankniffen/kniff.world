@@ -2,6 +2,7 @@
 // This is not a visual/layout test or a replacement for a real browser.
 import assert from 'node:assert/strict';
 import {client} from '../ui.mjs';
+import {checkedOn,programs,opportunities,productKit} from '../earn.mjs';
 import {clientScript} from '../client-bundle.mjs';
 import {runInThisContext} from 'node:vm';
 const source='('+client.toString()+')();';
@@ -25,6 +26,7 @@ const trackFixture={receipts:[
 ],next_refresh_at:0,truncated:false};
 let trackerRefreshes=0;
 globalThis.fetch=async(url,opts={})=>{calls.push(url);if(url.endsWith('/workspace'))return Response.json(fixture);
+ if(url.endsWith('/earn'))return Response.json({checked_on:checkedOn,programs,opportunities,kit:{name:productKit.name,tagline:productKit.tagline,price_suggestion:productKit.priceSuggestion},saved:[]});
  if(url.endsWith('/review-catalog'))return Response.json(catalog);
  if(url.endsWith('/upload-tracker'))return Response.json(trackFixture);
  if(url.endsWith('/upload-tracker/refresh')){
@@ -65,6 +67,8 @@ try{
  await click('go','ledger');assert.match(el.innerHTML,/Net settled cash/);assert.match(el.innerHTML,/\$7.00/);
  await click('ledger-import');assert.match(mc.innerHTML,/USD cents/);modal.close();
  assert.equal(calls.filter(x=>x.endsWith('/workspace')).length,2);
+ await click('go','earn');assert.match(el.innerHTML,/Campaign leads/);assert.match(el.innerHTML,/JoinBrands/);assert.match(el.innerHTML,/Prepare research records/);assert.match(el.innerHTML,/Download product draft/);assert.match(el.innerHTML,/SEGA/);
+ await click('earn-quote','sega-demo');assert.match(mc.innerHTML,/Model one approved clip/);assert.match(mc.innerHTML,/US viewer views only/);modal.close();
  // Review center integration: ready output catalog is refreshed, raw source
  // excluded by default, no multiple video loads, approved metadata survives
  // switching clips, prior asset/account pairs are excluded, and an uncertain

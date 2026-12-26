@@ -2,6 +2,7 @@ import {loginPage, dashboardPage, css} from './ui.mjs';
 import {clientScript} from './client-bundle.mjs';
 import {windowsUpdater} from './renderer-updater.mjs';
 import {youtubeLink} from './url-source.mjs';
+import {checkedOn,programs,opportunities,quoteCampaign,productKit,specSamples} from './earn.mjs';
 import {commissionCents,scenario,totals,promoCopy,parseCSV} from './commerce.mjs';
 const P='/slop', DAY=86400000, CHUNK=512*1024, FILE_LIMIT=16*1024*1024, USER_LIMIT=40*1024*1024, TOTAL_LIMIT=160*1024*1024, LEASE=240000, ONLINE=100000;
 const CLIP_PROFILES=Object.freeze({'Universal':35,'TikTok':25,'Instagram Reels':28,'YouTube Shorts':35,'Facebook Reels':50,'Snapchat Spotlight':35});
@@ -40,7 +41,7 @@ const kinds={
  campaign:{label:'name',fields:{name:[160,1],partner:[120],model:['enum','CPM','Per post','Affiliate','Retainer','Other'],rate_cents:['number',0,100000000],budget_cents:['number',0,100000000],status:['enum','Research','Active','Paused','Complete'],brief_url:['url'],rights:[2000],requirements:[4000]}},
  partner:{label:'name',fields:{name:[160,1],contact:[200],url:['url'],status:['enum','Prospect','Active','Paused','Closed'],terms:[3000]}},
  post:{label:'title',fields:{title:[160,1],channel_id:['ref','channel'],campaign_id:['ref','campaign'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],job_id:['ref','job'],asset_id:['asset'],status:['enum','Draft','Scheduled','Published','Submitted','Approved','Rejected'],scheduled_at:[50],published_url:['url'],caption:[4000],disclosure:[300],views:['number',0,1000000000],engaged_views:[10],stayed_to_watch:[6],avg_view_pct:[7],clicks:['number',0,1000000000],orders:['number',0,1000000000],metric_source:[200],metrics_as_of:[20],notes:[1500]}},
- job:{label:'title',fields:{title:[160,1],format:['enum','carousel','promo','clip'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],product_asset_id:['asset'],creative_angle:[100],affiliate_url:['url'],product_tag:[160],source_id:['asset'],local_source_id:['local'],rights:[2000,1],brief:[6000,1],slides:[6000],clip_profile:['enum',...CLIP_PROFILE_NAMES],clip_strategy:['enum','Best moments','More clips'],clip_seconds:['number',3,180],trim_start:['number',0,86400],trim_end:['number',0,86400],max_clips:['number',1,20],caption_mode:['enum','Off','Auto speech','Provided SRT'],subtitle_text:[10000],crop:['enum','Fit with blur','Fill center','Fit','Smart reframe','Adaptive scene'],caption_style:['enum','Bold','Clean','Yellow','Native'],selection:['enum','Highlights','Sequential'],hook:[130],export_mode:['enum','Cloud and local','Local only'],retain_audio:['enum','Mute','Retain authorized audio'],status:['enum','Queued','Rendering','Ready','Local ready','Failed'],monetization:['enum','none','paid_campaign','affiliate'],offer_id:[300],disclosure:[300]}},
+ job:{label:'title',fields:{title:[160,1],campaign_id:['ref','campaign'],format:['enum','carousel','promo','clip'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],product_asset_id:['asset'],creative_angle:[100],affiliate_url:['url'],product_tag:[160],source_id:['asset'],local_source_id:['local'],rights:[2000,1],brief:[6000,1],slides:[6000],clip_profile:['enum',...CLIP_PROFILE_NAMES],clip_strategy:['enum','Best moments','More clips'],clip_seconds:['number',3,180],trim_start:['number',0,86400],trim_end:['number',0,86400],max_clips:['number',1,20],caption_mode:['enum','Off','Auto speech','Provided SRT'],subtitle_text:[10000],crop:['enum','Fit with blur','Fill center','Fit','Smart reframe','Adaptive scene'],caption_style:['enum','Bold','Clean','Yellow','Native'],selection:['enum','Highlights','Sequential'],hook:[130],export_mode:['enum','Cloud and local','Local only'],retain_audio:['enum','Mute','Retain authorized audio'],status:['enum','Queued','Rendering','Ready','Local ready','Failed'],monetization:['enum','none','paid_campaign','affiliate'],offer_id:[300],disclosure:[300]}},
  ledger:{label:'name',fields:{name:[160,1],campaign_id:['ref','campaign'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],post_id:['ref','post'],direction:['enum','Income','Expense','Refund'],network:[120],transaction_id:[200],amount_cents:['number',0,100000000],status:['enum','Pending','Settled','Reversed'],date:[50,1],reference:[500],notes:[1500]}}
 };
 async function normalize(e,user,kind,input,refCache=null,allowURL=false){
@@ -111,6 +112,12 @@ async function normalize(e,user,kind,input,refCache=null,allowURL=false){
   if([data.engaged_views,data.stayed_to_watch,data.avg_view_pct].some(v=>v!=='')&&(!data.metric_source||!data.metrics_as_of))fail('Provide the actual analytics source and reporting date.');
  }
 
+ if(kind==='job'&&data.campaign_id){
+  const campaign=await ownedRecord(e,user,'campaign',data.campaign_id);
+  if(campaign.status!=='Active'||!campaign.rights||campaign.rights.startsWith('NOT VERIFIED'))fail('Activate the campaign only after confirming its exact source rights.');
+  if(data.affiliate_id||data.ugc_id)fail('Choose a single paid attribution source for this job.');
+  data.monetization='paid_campaign';data.offer_id=data.campaign_id;data.disclosure=data.disclosure||'Ad • Paid clipping campaign.';
+ }
  if(kind==='job'&&data.monetization!=='none'&&(!data.offer_id||!data.disclosure))fail('Commercial jobs need an offer and a disclosure.');
  if(kind==='job'&&data.format==='clip'){
   if(Object.hasOwn(input,'clip_profile')||data.caption_style==='Native'){
@@ -331,6 +338,41 @@ async function insertDeterministic(e,u,kind,id,data){
  const now=clock();const r=await write(e,"INSERT INTO records SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM records WHERE owner=?)<1000 ON CONFLICT(id) DO NOTHING",id,u.id,kind,JSON.stringify(data),now,now,u.id);
  const existing=await get(e,'SELECT * FROM records WHERE id=? AND owner=? AND kind=?',id,u.id,kind);
  if(!existing)fail('Record limit reached.',409);return {item:record(existing),created:!!changes(r)}
+}
+// Idempotent private research records: no network joins, payment details,
+ // external posts, fabricated approvals or payouts. Each login has its own IDs.
+function earnPlan(sampleOnly=false){
+ if(sampleOnly)return specSamples.map((p,i)=>({key:'spec-'+i,kind:'job',data:{...p,format:'promo',rights:'Original SLOP-written text and graphics only; no third-party footage, music, client brand or endorsement.',monetization:'none',export_mode:'Local only',status:'Queued'}}));
+ return [
+  ...opportunities.filter(c=>c.status==='Accepting clips').map(c=>({key:c.id,kind:'campaign',data:{
+   name:c.name,partner:c.partner,model:c.model,rate_cents:c.rates.length&&c.rates.every(r=>r.rate===c.rates[0].rate&&r.qualifier==='Approved qualifying views')?c.rates[0].rate:0,budget_cents:c.budget,status:'Research',brief_url:c.url,rights:'NOT VERIFIED. Join the official offer and document the exact permitted assets and commercial-use rights before clipping or posting.',
+   requirements:'Public snapshot checked '+checkedOn+'; availability and terms may have changed. '+c.notes+' '+c.rates.map(r=>r.platform+': '+(r.rate/100).toFixed(2)+' USD per 1,000 eligible views before fees; min '+(r.min/100).toFixed(2)+', max '+(r.max/100).toFixed(2)+'; '+r.qualifier).join('; ')+'. Remaining pool observed: '+(c.remaining===null?'unknown':(c.remaining/100).toFixed(2)+' USD')+'. Confirm all account-specific rules, preapproval, attribution, restrictions, disclosures and budget. This is a prospect, not acceptance or expected payout.'}})),
+  ...programs.filter(p=>p.partner).map(p=>({key:p.id,kind:'partner',data:{name:p.name,url:p.url,status:'Prospect',terms:'Public program research '+checkedOn+'. '+p.route+' '+p.gate+' Official reference: '+p.source+' No enrollment or fee authorized.'}})),
+  {key:'creator-kit',kind:'product',data:{name:productKit.name,brand:'SLOP',category:'Original digital template pack',status:'Research',facts:'Includes original campaign screening, clip review and UGC planning templates.\nIncludes an experiment-log CSV header and deliverable checklist.',evidence:'Prepared original working draft downloadable in the Earn page. Listing and product terms are not yet approved.',rights:'Original text draft; does not include third-party media, trademarks or purchased assets. No claim of client use or sales.'}}
+ ]
+}
+async function seedEarn(e,u,samples=false){
+ const plan=earnPlan(samples),entries=[];
+ for(const row of plan){const data=await normalize(e,u,row.kind,row.data);entries.push({id:await digest(u.id+':earn-v1:'+row.key),kind:row.kind,payload:JSON.stringify(data)})}
+ const now=clock(),encoded=JSON.stringify(entries);
+ const r=await write(e,`INSERT INTO records(id,owner,kind,payload,created,updated) SELECT json_extract(value,'$.id'),?,json_extract(value,'$.kind'),json_extract(value,'$.payload'),?,? FROM json_each(?) WHERE (SELECT COUNT(*) FROM records WHERE owner=?) + (SELECT COUNT(*) FROM json_each(?) WHERE json_extract(value,'$.id') NOT IN (SELECT id FROM records WHERE owner=?))<=1000 ON CONFLICT(id) DO NOTHING`,u.id,now,now,encoded,u.id,encoded,u.id);
+ const saved=await all(e,"SELECT id FROM records WHERE owner=? AND id IN (SELECT json_extract(value,'$.id') FROM json_each(?))",u.id,encoded);
+ if(saved.length!==entries.length)fail('Record limit reached. Existing records left intact.',409);
+ return json({created:changes(r),total:entries.length},201)
+}
+async function earnRoute(req,e,u,parts){
+ if(parts.length===1&&req.method==='GET'){
+  const records=await all(e,"SELECT id,kind FROM records WHERE owner=? AND kind IN ('campaign','partner','product','job')",u.id),ids=new Set(records.map(r=>r.id));
+  const seeded=await Promise.all([...earnPlan(),...earnPlan(true)].map(async p=>({key:p.key,id:await digest(u.id+':earn-v1:'+p.key),kind:p.kind})));
+  return json({checked_on:checkedOn,programs,opportunities,kit:{name:productKit.name,tagline:productKit.tagline,price_suggestion:productKit.priceSuggestion},saved:seeded.filter(p=>ids.has(p.id)).map(p=>p.key)})
+ }
+ if(parts.length===2&&parts[1]==='seed'&&req.method==='POST')return seedEarn(e,u,false);
+ if(parts.length===2&&parts[1]==='samples'&&req.method==='POST')return seedEarn(e,u,true);
+ if(parts.length===2&&parts[1]==='kit'&&req.method==='GET')return response(productKit.body,200,'text/markdown; charset=utf-8',{'content-disposition':'attachment; filename="creator-operations-kit.md"'});
+ if(parts.length===2&&parts[1]==='quote'&&req.method==='POST'){
+  const x=await smallJSON(req,1500),q=quoteCampaign(x.campaign,x.platform,x.views,x.cost);if(!q)fail('Select an accepting snapshot, platform, and valid integer views and costs.');return json(q)
+ }
+ fail('Not found.',404)
 }
 async function buildPromo(e,u,x,cache=null){
  if(x.authorized!==true||x.facts_reviewed!==true)fail('Confirm product facts and commercial-use rights.');
@@ -928,6 +970,7 @@ async function api(req,e,u,path){
  if(parts[0]==='local-sources'&&req.method==='GET')return json(await all(e,'SELECT id,name,size,has_srt,seen FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE));
  if(parts[0]==='url-clips'&&req.method==='POST')return queueURL(req,e,u);
  if(parts[0]==='review-catalog'&&req.method==='GET')return reviewCatalog(e,u);
+ if(parts[0]==='earn')return earnRoute(req,e,u,parts);
  if(parts[0]==='upload-tracker'){
   if(parts.length===1&&req.method==='GET')return json(await uploadTracking(e,u));
   if(parts[1]==='refresh'&&parts.length===2&&req.method==='POST')return refreshUploadTracking(req,e,u);
