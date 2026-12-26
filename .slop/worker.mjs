@@ -1,4 +1,5 @@
 import {loginPage, dashboardPage, css, client} from './ui.mjs';
+import {commissionCents,scenario,totals,promoCopy,parseCSV} from './commerce.mjs';
 const P='/slop', DAY=86400000, CHUNK=512*1024, FILE_LIMIT=16*1024*1024, USER_LIMIT=40*1024*1024, TOTAL_LIMIT=160*1024*1024, LEASE=240000, ONLINE=100000;
 const enc=new TextEncoder(), dec=new TextDecoder();
 const uuid=()=>crypto.randomUUID(), clock=()=>Date.now();
@@ -25,25 +26,78 @@ function str(x,max=300,required=false){if(typeof x!=='string'||x.length>max||(re
 function integer(x,min,max){const n=Number(x);if(!Number.isSafeInteger(n)||n<min||n>max)fail('Invalid number.');return n}
 function url(x,required=false){const value=str(x,1800,required);if(value){let u;try{u=new URL(value)}catch{fail('Enter a valid HTTPS URL.')};if(u.protocol!=='https:'||u.username||u.password)fail('Enter a valid HTTPS URL.')}return value}
 const kinds={
+ product:{label:'name',fields:{catalog_key:[160],name:[120,1],brand:[100],category:[100],product_url:['url'],photo_id:['asset'],price_cents:['number',0,100000000],facts:[3000],evidence:[1800],rights:[1800],status:['enum','Research','Ready','Archived']}},
+ affiliate:{label:'name',fields:{catalog_key:[160],name:[160,1],product_id:['ref','product'],program:[120,1],destination:['enum','Affiliate link','Platform product tag'],affiliate_url:['url'],product_tag:[160],terms_url:['url'],approval_ref:[500],status:['enum','Prospect','Approved','Paused','Expired'],valid_until:[20],commission_type:['enum','Percent','Fixed'],commission_bps:['number',0,10000],base_cents:['number',0,100000000],fixed_cents:['number',0,100000000],estimate_mode:['enum','Not set','Scenario'],ctr_bps:['number',0,10000],conversion_bps:['number',0,10000],cost_per_1k_cents:['number',0,100000000],notes:[2000]}},
+ ugc:{label:'name',fields:{name:[160,1],brand:[120,1],product_id:['ref','product'],partner_id:['ref','partner'],contact:[200],status:['enum','Prospect','Negotiating','Booked','In production','Submitted','Accepted','Paid','Closed'],relationship:['enum','Paid','Gifted','Other brand arrangement'],fee_cents:['number',0,100000000],deliverables_count:['number',1,20],due:[20],usage:[2000],license_end:[20],revision_limit:['number',0,20],brief:[3000],rights:[1800],agreement:[1000],notes:[2000]}},
+ deliverable:{label:'name',fields:{name:[160,1],ugc_id:['ref','ugc'],format:['enum','Vertical video','Raw footage','Photo','Carousel','Script','Other'],status:['enum','Planned','In production','Review','Revision','Accepted','Delivered'],due:[20],job_id:['ref','job'],asset_id:['asset'],delivery_url:['url'],acceptance:[1000],revisions:['number',0,20],notes:[1500]}},
+
  channel:{label:'name',fields:{name:[120,1],platform:['enum','YouTube','TikTok','Instagram','Facebook','Snapchat','X','Other'],handle:[160,1],url:['url'],notes:[2000]}},
  campaign:{label:'name',fields:{name:[160,1],partner:[120],model:['enum','CPM','Per post','Affiliate','Retainer','Other'],rate_cents:['number',0,100000000],budget_cents:['number',0,100000000],status:['enum','Research','Active','Paused','Complete'],brief_url:['url'],rights:[2000],requirements:[4000]}},
  partner:{label:'name',fields:{name:[160,1],contact:[200],url:['url'],status:['enum','Prospect','Active','Paused','Closed'],terms:[3000]}},
- post:{label:'title',fields:{title:[160,1],channel_id:['ref','channel'],campaign_id:['ref','campaign'],asset_id:['asset'],status:['enum','Draft','Scheduled','Published','Submitted','Approved','Rejected'],scheduled_at:[50],published_url:['url'],caption:[4000],disclosure:[300],views:['number',0,1000000000],notes:[1500]}},
- job:{label:'title',fields:{title:[160,1],format:['enum','carousel','promo','clip'],source_id:['asset'],local_source_id:['local'],rights:[2000,1],brief:[6000,1],slides:[6000],clip_seconds:['number',3,180],trim_start:['number',0,86400],trim_end:['number',0,86400],max_clips:['number',1,20],caption_mode:['enum','Off','Auto speech','Provided SRT'],subtitle_text:[10000],crop:['enum','Fit with blur','Fill center','Fit'],caption_style:['enum','Bold','Clean','Yellow'],selection:['enum','Highlights','Sequential'],hook:[130],export_mode:['enum','Cloud and local','Local only'],retain_audio:['enum','Mute','Retain authorized audio'],status:['enum','Queued','Rendering','Ready','Local ready','Failed'],monetization:['enum','none','paid_campaign','affiliate'],offer_id:[300],disclosure:[300]}},
- ledger:{label:'name',fields:{name:[160,1],campaign_id:['ref','campaign'],amount_cents:['number',0,100000000],status:['enum','Pending','Settled','Reversed'],date:[50,1],reference:[500],notes:[1500]}}
+ post:{label:'title',fields:{title:[160,1],channel_id:['ref','channel'],campaign_id:['ref','campaign'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],job_id:['ref','job'],asset_id:['asset'],status:['enum','Draft','Scheduled','Published','Submitted','Approved','Rejected'],scheduled_at:[50],published_url:['url'],caption:[4000],disclosure:[300],views:['number',0,1000000000],clicks:['number',0,1000000000],orders:['number',0,1000000000],metric_source:[200],metrics_as_of:[20],notes:[1500]}},
+ job:{label:'title',fields:{title:[160,1],format:['enum','carousel','promo','clip'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],product_asset_id:['asset'],creative_angle:[100],affiliate_url:['url'],product_tag:[160],source_id:['asset'],local_source_id:['local'],rights:[2000,1],brief:[6000,1],slides:[6000],clip_seconds:['number',3,180],trim_start:['number',0,86400],trim_end:['number',0,86400],max_clips:['number',1,20],caption_mode:['enum','Off','Auto speech','Provided SRT'],subtitle_text:[10000],crop:['enum','Fit with blur','Fill center','Fit'],caption_style:['enum','Bold','Clean','Yellow'],selection:['enum','Highlights','Sequential'],hook:[130],export_mode:['enum','Cloud and local','Local only'],retain_audio:['enum','Mute','Retain authorized audio'],status:['enum','Queued','Rendering','Ready','Local ready','Failed'],monetization:['enum','none','paid_campaign','affiliate'],offer_id:[300],disclosure:[300]}},
+ ledger:{label:'name',fields:{name:[160,1],campaign_id:['ref','campaign'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],post_id:['ref','post'],direction:['enum','Income','Expense','Refund'],network:[120],transaction_id:[200],amount_cents:['number',0,100000000],status:['enum','Pending','Settled','Reversed'],date:[50,1],reference:[500],notes:[1500]}}
 };
-async function normalize(e,user,kind,input){
+async function normalize(e,user,kind,input,refCache=null){
  const spec=kinds[kind];if(!spec||!input||typeof input!=='object'||Array.isArray(input))fail('Invalid record.');
  const data={};for(const [name,rule] of Object.entries(spec.fields)){
   const x=input[name]??(rule[0]==='number'?Math.max(0,rule[1]):rule[0]==='enum'?rule[1]:'');
   if(rule[0]==='number')data[name]=integer(x,rule[1],rule[2]);
   else if(rule[0]==='enum'){if(!rule.slice(1).includes(x))fail('Invalid option: '+name);data[name]=x}
   else if(rule[0]==='url')data[name]=url(x);
-  else if(rule[0]==='ref'){data[name]=str(x,64);if(x&&!await get(e,'SELECT id FROM records WHERE id=? AND owner=? AND kind=?',x,user.id,rule[1]))fail('Referenced item not found.')}
+  else if(rule[0]==='ref'){data[name]=str(x,64);if(x&&!(refCache?refCache.get(rule[1]+':'+x):await get(e,'SELECT id FROM records WHERE id=? AND owner=? AND kind=?',x,user.id,rule[1])))fail('Referenced item not found.')}
   else if(rule[0]==='local'){data[name]=str(x,64);if(x&&!await get(e,'SELECT id FROM local_sources WHERE id=? AND owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?))',x,user.id,clock()-300000,clock()-ONLINE))fail('Local source is not currently connected.')}
   else if(rule[0]==='asset'){data[name]=str(x,64);if(x&&!await get(e,"SELECT id FROM assets WHERE id=? AND owner=? AND state='ready'",x,user.id))fail('Media not found.')}
   else data[name]=str(x,rule[0],!!rule[1]);
  }
+ const dated={affiliate:['valid_until'],ugc:['due','license_end'],deliverable:['due'],post:['metrics_as_of'],ledger:['date']};
+ for(const k of dated[kind]||[]){if(data[k]&&(!/^\d{4}-\d{2}-\d{2}$/.test(data[k])||Number.isNaN(Date.parse(data[k]))||new Date(data[k]).toISOString().slice(0,10)!==data[k]))fail('Use a valid YYYY-MM-DD date.')}
+ if(kind==='product'&&data.status==='Ready'){
+  const facts=data.facts.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  if(new Set(facts).size<2||facts.some(x=>x.length>160)||!data.evidence||!data.rights)fail('Ready products need at least two distinct verified facts (160 characters each), evidence and rights.');
+ }
+ if(kind==='product'&&data.photo_id&&!await get(e,"SELECT id FROM assets WHERE id=? AND owner=? AND mime LIKE 'image/%'",data.photo_id,user.id))fail('Product photo must be an image.');
+ if(kind==='affiliate'){
+  if(!data.product_id)fail('Choose a product.');
+  if(data.status==='Approved'&&(!data.approval_ref||(data.destination==='Affiliate link'?!data.affiliate_url:!data.product_tag)))fail('An approved offer needs evidence and the authorized link or product tag.');
+  if(data.estimate_mode==='Scenario'&&data.commission_type==='Percent'&&!data.base_cents)fail('Scenario needs a commissionable order value.');
+ }
+ if(kind==='ugc'&&['Booked','In production','Submitted','Accepted','Paid'].includes(data.status)&&(!data.agreement||!data.rights||!data.due||(data.relationship==='Paid'&&!data.fee_cents)))fail('Booked paid UGC requires a fee, agreement, rights evidence and a due date.');
+ if(kind==='deliverable'){
+  if(!data.ugc_id)fail('Choose the UGC deal.');
+  if(['Accepted','Delivered'].includes(data.status)&&!data.acceptance)fail('Record the acceptance/delivery evidence.');
+ }
+ if((kind==='ledger'&&data.post_id)||(kind==='post'&&data.job_id)){
+  const sourceKind=kind==='ledger'?'post':'job',sourceId=kind==='ledger'?data.post_id:data.job_id;
+  const row=refCache?refCache.get(sourceKind+':'+sourceId):await get(e,'SELECT payload FROM records WHERE owner=? AND kind=? AND id=?',user.id,sourceKind,sourceId);
+  if(!row)fail('Attribution source not found.');
+  const source=JSON.parse(row.payload);
+  for(const k of ['product_id','affiliate_id','ugc_id','campaign_id']){
+   if(!Object.hasOwn(data,k)||!source[k])continue;
+   if(data[k]&&data[k]!==source[k])fail('Attribution does not match the linked '+sourceKind+'.');data[k]=source[k]
+  }
+  if(kind==='post'&&!data.disclosure&&source.disclosure)data.disclosure=source.disclosure;
+ }
+ if(kind==='job'&&data.affiliate_id&&data.ugc_id)fail('Choose one commercial relationship per job.');
+ if(data.affiliate_id){
+  const row=refCache?refCache.get('affiliate:'+data.affiliate_id):await get(e,"SELECT payload FROM records WHERE id=? AND owner=? AND kind='affiliate'",data.affiliate_id,user.id);
+  if(!row)fail('Affiliate attribution is unavailable.');const offer=JSON.parse(row.payload);
+  if(data.product_id&&data.product_id!==offer.product_id)fail('Affiliate offer belongs to a different product.');
+  if(Object.hasOwn(data,'product_id'))data.product_id=offer.product_id;
+  if(kind==='job'){
+   if(offer.status!=='Approved'||offer.valid_until&&offer.valid_until<new Date(clock()).toISOString().slice(0,10))fail('Affiliate offer is not currently approved.');
+   data.monetization='affiliate';data.offer_id=data.affiliate_id;data.affiliate_url=offer.destination==='Affiliate link'?offer.affiliate_url:'';data.product_tag=offer.product_tag||'';data.disclosure=data.disclosure||'Ad • I may earn a commission.';
+  }
+ }
+ if(data.ugc_id&&(data.product_id||kind==='job')){
+  const row=refCache?refCache.get('ugc:'+data.ugc_id):await get(e,"SELECT payload FROM records WHERE id=? AND owner=? AND kind='ugc'",data.ugc_id,user.id);
+  if(!row)fail('UGC attribution is unavailable.');const deal=JSON.parse(row.payload);if(deal.product_id&&data.product_id&&deal.product_id!==data.product_id)fail('UGC deal belongs to a different product.');
+  if(kind==='job'){if(!['Booked','In production','Submitted','Accepted'].includes(deal.status))fail('Book the UGC deal before production.');data.product_id=data.product_id||deal.product_id;data.monetization='paid_campaign';data.offer_id=data.ugc_id;data.disclosure=data.disclosure||(deal.relationship==='Gifted'?'Ad • Product provided by brand.':deal.relationship==='Other brand arrangement'?'Ad • Brand collaboration.':'Ad • Paid brand content.')}
+ }
+ if(kind==='job'&&data.product_asset_id&&!await get(e,"SELECT id FROM assets WHERE id=? AND owner=? AND mime LIKE 'image/%'",data.product_asset_id,user.id))fail('Product photo must be an image.');
+ if(kind==='post'&&(data.affiliate_id||data.ugc_id)&&!data.disclosure)fail('Commercial post requires a clear disclosure.');
+ if(kind==='ledger'&&data.network&&!data.transaction_id)fail('Supply a transaction ID for an imported network payment.');
+ if(kind==='ledger'&&data.status==='Settled'&&!data.reference&&!data.transaction_id)fail('Provide receipt, statement or actual payment reference.');
  if(kind==='post'&&['Published','Submitted','Approved'].includes(data.status)&&!data.published_url)fail('A public post URL is required for this status.');
  if(kind==='job'&&data.monetization!=='none'&&(!data.offer_id||!data.disclosure))fail('Commercial jobs need an offer and a disclosure.');
  if(kind==='job'&&data.format==='clip'){
@@ -103,7 +157,7 @@ async function auth(req,e){
 function requireOwner(user){if(user.role!=='owner')fail('Not found.',404)}
 function publicAsset(a){return {id:a.id,name:a.name,mime:a.mime,size:a.size,rights:a.rights,state:a.state,created:a.created}}
 function record(r){const {agent_claim,agent_receipt,agent_finish_hash,...p}=JSON.parse(r.payload);return {id:r.id,kind:r.kind,...p,created:r.created,updated:r.updated}}
-function jobSummary(r){const j=record(r);return {id:j.id,kind:j.kind,title:j.title,format:j.format,status:j.status,created:j.created,updated:j.updated,stage:j.stage||'',progress:j.progress||0,attempts:j.attempts||0,local_count:j.local_count||0,output_count:j.output_count??(j.outputs||[]).length,media_count:j.media_count??(j.media||[]).length,export_folder:j.export_folder||'',failure:(j.failure||'').slice(0,300),offer_id:j.offer_id||''}}
+function jobSummary(r){const j=record(r);return {id:j.id,kind:j.kind,title:j.title,format:j.format,status:j.status,created:j.created,updated:j.updated,stage:j.stage||'',progress:j.progress||0,attempts:j.attempts||0,local_count:j.local_count||0,output_count:j.output_count??(j.outputs||[]).length,media_count:j.media_count??(j.media||[]).length,export_folder:j.export_folder||'',failure:(j.failure||'').slice(0,300),offer_id:j.offer_id||'',product_id:j.product_id||'',affiliate_id:j.affiliate_id||'',ugc_id:j.ugc_id||''}}
 const defaults={enabled:false,rights:'',brief:'',clip_seconds:35,max_clips:5,caption_mode:'Auto speech',crop:'Fit with blur',caption_style:'Bold',selection:'Highlights',retain_audio:'Mute',export_mode:'Local only'};
 async function automation(e,u){const r=await get(e,'SELECT payload FROM automation_settings WHERE owner=?',u.id);return r?{...defaults,...JSON.parse(r.payload)}:{...defaults}}
 async function saveAutomation(req,e,u){
@@ -132,14 +186,14 @@ async function recoverExpired(e,u){
 }
 async function production(e,u,recover=true){
  if(recover)await recoverExpired(e,u);
- const [jobs,local,device,preset]=await Promise.all([all(e,`SELECT id,kind,created,updated,json_object('title',json_extract(payload,'$.title'),'format',json_extract(payload,'$.format'),'status',json_extract(payload,'$.status'),'stage',json_extract(payload,'$.stage'),'progress',json_extract(payload,'$.progress'),'attempts',json_extract(payload,'$.attempts'),'local_count',json_extract(payload,'$.local_count'),'output_count',COALESCE(json_array_length(payload,'$.outputs'),0),'media_count',COALESCE(json_array_length(payload,'$.media'),0),'export_folder',json_extract(payload,'$.export_folder'),'offer_id',json_extract(payload,'$.offer_id'),'failure',substr(json_extract(payload,'$.failure'),1,300)) AS payload FROM records WHERE owner=? AND kind='job' ORDER BY created DESC LIMIT 1000`,u.id),all(e,'SELECT id,name,size,has_srt FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE),deviceState(e,u),automation(e,u)]);
+ const [jobs,local,device,preset]=await Promise.all([all(e,`SELECT id,kind,created,updated,json_object('title',json_extract(payload,'$.title'),'format',json_extract(payload,'$.format'),'status',json_extract(payload,'$.status'),'stage',json_extract(payload,'$.stage'),'progress',json_extract(payload,'$.progress'),'attempts',json_extract(payload,'$.attempts'),'local_count',json_extract(payload,'$.local_count'),'output_count',COALESCE(json_array_length(payload,'$.outputs'),0),'media_count',COALESCE(json_array_length(payload,'$.media'),0),'export_folder',json_extract(payload,'$.export_folder'),'offer_id',json_extract(payload,'$.offer_id'),'product_id',json_extract(payload,'$.product_id'),'affiliate_id',json_extract(payload,'$.affiliate_id'),'ugc_id',json_extract(payload,'$.ugc_id'),'failure',substr(json_extract(payload,'$.failure'),1,300)) AS payload FROM records WHERE owner=? AND kind='job' ORDER BY created DESC LIMIT 1000`,u.id),all(e,'SELECT id,name,size,has_srt FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE),deviceState(e,u),automation(e,u)]);
  const result={job:jobs.map(jobSummary),local,device:{...device,seen:0},preset};return {...result,revision:await digest(JSON.stringify(result))};
 }
 async function workspace(e,u){
  const [p,stats,assets,links,uploads,rows,team,invites]=await Promise.all([production(e,u),get(e,'SELECT COALESCE(SUM(size),0) used FROM assets WHERE owner=?',u.id),all(e,'SELECT id,name,mime,size,rights,state,created FROM assets WHERE owner=? ORDER BY created DESC LIMIT 200',u.id),all(e,'SELECT id,provider,channel,title,updated FROM oauth_links WHERE owner=?',u.id),all(e,'SELECT channel,asset,state,video_id,updated FROM private_uploads WHERE owner=? ORDER BY updated DESC LIMIT 200',u.id),all(e,"SELECT * FROM records WHERE owner=? AND kind!='job' ORDER BY updated DESC LIMIT 1000",u.id),u.role==='owner'?all(e,"SELECT id,name,created,disabled FROM users WHERE role='member' ORDER BY created DESC LIMIT 500"):[],u.role==='owner'?all(e,'SELECT hash AS id,name,used,created,expires FROM invites ORDER BY created DESC LIMIT 100'):[]]);
- const out={...p,me:{...u,storage:{used:stats.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK},youtube:googleReady(e)},assets:assets.map(publicAsset),links,privateUploads:uploads,members:team,invites,channel:[],campaign:[],partner:[],post:[],ledger:[]};
+ const out={...p,me:{...u,storage:{used:stats.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK},youtube:googleReady(e)},assets:assets.map(publicAsset),links,privateUploads:uploads,members:team,invites,channel:[],campaign:[],partner:[],post:[],ledger:[],product:[],affiliate:[],ugc:[],deliverable:[]};
  for(const r of rows)if(Array.isArray(out[r.kind]))out[r.kind].push(record(r));
- return out;
+ out.commerce=commerceSummary(out);return out;
 }
 async function jobAction(req,e,u,id,action){
  if(!/^[a-f0-9-]{36,64}$/.test(id))fail('Not found.',404);
@@ -156,32 +210,146 @@ async function jobAction(req,e,u,id,action){
  fail('Not found.',404)
 }
 
+function commerceSummary(data){
+ const ledger=data.ledger||[],posts=data.post||[],deals=data.ugc||[],offers=data.affiliate||[];
+ const group=(key,id)=>totals(ledger.filter(l=>l[key]===id));
+ const offerMetrics=offers.map(o=>{const related=posts.filter(p=>p.affiliate_id===o.id);return {id:o.id,commission:commissionCents(o),scenario:scenario(o),actual:group('affiliate_id',o.id),views:related.reduce((a,p)=>a+(p.views||0),0),clicks:related.reduce((a,p)=>a+(p.clicks||0),0),orders:related.reduce((a,p)=>a+(p.orders||0),0)}});
+ const campaignMetrics=(data.campaign||[]).map(c=>{const approved=posts.filter(p=>p.campaign_id===c.id&&p.status==='Approved'),views=approved.reduce((a,p)=>a+(p.views||0),0);return {id:c.id,actual:group('campaign_id',c.id),approved:approved.length,views,scenario:c.model==='CPM'?Math.round(views*c.rate_cents/1000):c.model==='Per post'?approved.length*c.rate_cents:null}});
+ const dealMetrics=deals.map(d=>({id:d.id,actual:group('ugc_id',d.id),accepted:(data.deliverable||[]).filter(x=>x.ugc_id===d.id&&['Accepted','Delivered'].includes(x.status)).length}));
+ return {actual:totals(ledger),offers:offerMetrics,deals:dealMetrics,campaigns:campaignMetrics}
+}
+async function ownedRecord(e,u,kind,id){
+ const r=await get(e,'SELECT * FROM records WHERE id=? AND owner=? AND kind=?',str(id,64,true),u.id,kind);
+ if(!r)fail('Referenced item not found.',404);return record(r)
+}
+async function insertDeterministic(e,u,kind,id,data){
+ const now=clock();const r=await write(e,"INSERT INTO records SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM records WHERE owner=?)<1000 ON CONFLICT(id) DO NOTHING",id,u.id,kind,JSON.stringify(data),now,now,u.id);
+ const existing=await get(e,'SELECT * FROM records WHERE id=? AND owner=? AND kind=?',id,u.id,kind);
+ if(!existing)fail('Record limit reached.',409);return {item:record(existing),created:!!changes(r)}
+}
+async function buildPromo(e,u,x,cache=null){
+ if(x.authorized!==true||x.facts_reviewed!==true)fail('Confirm product facts and commercial-use rights.');
+ const lookup=async(kind,id)=>{if(!id)fail('Choose a verified product.');if(!cache)return ownedRecord(e,u,kind,id);const row=cache.get(kind+':'+id);if(!row)fail('Referenced item not found.',404);return record(row)};
+ const offer=x.affiliate_id?await lookup('affiliate',x.affiliate_id):null,deal=x.ugc_id?await lookup('ugc',x.ugc_id):null;
+ if(Boolean(offer)===Boolean(deal))fail('Select one approved affiliate offer or booked UGC deal.');
+ if(offer&&(offer.status!=='Approved'||offer.valid_until&&offer.valid_until<new Date(clock()).toISOString().slice(0,10)))fail('Offer is not approved or has expired.');
+ if(deal&&!['Booked','In production','Submitted','Accepted'].includes(deal.status))fail('UGC deal is not booked.');
+ const product=await lookup('product',offer?.product_id||deal?.product_id);
+ if(product.status!=='Ready')fail('Mark the verified product Ready before production.');
+ let copy;try{copy=promoCopy(product,offer,deal,x.angle||'Feature overview')}catch(err){fail(err.message)}
+ return normalize(e,u,'job',{title:(product.name+' · '+(x.angle||'Feature overview')).slice(0,160),format:x.format==='carousel'?'carousel':'promo',product_id:product.id,product_asset_id:product.photo_id||'',affiliate_id:offer?.id||'',ugc_id:deal?.id||'',creative_angle:x.angle||'Feature overview',affiliate_url:copy.affiliate_url,product_tag:offer?.product_tag||'',rights:(product.rights+'; '+(deal?.rights||'Approved offer: '+offer?.approval_ref)).slice(0,2000),brief:copy.brief,slides:copy.slides,status:'Queued',export_mode:x.export_mode||'Local only',monetization:offer?'affiliate':'paid_campaign',offer_id:(offer||deal).id,disclosure:copy.disclosure},cache)
+}
+async function createPromo(req,e,u){
+ const x=await smallJSON(req,6000),requestId=str(x.request_id,36,true);
+ if(!/^[a-f0-9-]{36}$/.test(requestId))fail('Invalid request ID.');
+ const data=await buildPromo(e,u,x);
+ const id=await digest(u.id+':commerce-promo:'+requestId);const r=await insertDeterministic(e,u,'job',id,data);return json(r,201)
+}
+async function promoBatch(req,e,u){
+ const x=await smallJSON(req,8000),requestId=str(x.request_id,36,true);
+ if(!/^[a-f0-9-]{36}$/.test(requestId)||!Array.isArray(x.offer_ids)||x.offer_ids.length<1||x.offer_ids.length>8||new Set(x.offer_ids).size!==x.offer_ids.length)fail('Choose 1–8 distinct approved offers.');
+ const rows=await all(e,"SELECT * FROM records WHERE owner=? AND kind IN ('product','affiliate')",u.id),cache=new Map(rows.map(r=>[r.kind+':'+r.id,r]));
+ const [entries,products]=[[],new Set()];
+ for(const id of x.offer_ids){
+  const data=await buildPromo(e,u,{...x,ugc_id:'',affiliate_id:id},cache);
+  if(products.has(data.product_id))fail('Select distinct products for a batch.');products.add(data.product_id);
+  entries.push({id:await digest(u.id+':commerce-batch:'+requestId+':'+id),payload:JSON.stringify(data)})
+ }
+ const now=clock(),encoded=JSON.stringify(entries);
+ const r=await write(e,`INSERT INTO records(id,owner,kind,payload,created,updated) SELECT json_extract(value,'$.id'),?,'job',json_extract(value,'$.payload'),?,? FROM json_each(?) WHERE (SELECT COUNT(*) FROM records WHERE owner=?) + (SELECT COUNT(*) FROM json_each(?) WHERE json_extract(value,'$.id') NOT IN (SELECT id FROM records WHERE owner=?))<=1000 ON CONFLICT(id) DO NOTHING`,u.id,now,now,encoded,u.id,encoded,u.id);
+ const check=await get(e,"SELECT COUNT(*) n FROM records WHERE owner=? AND id IN (SELECT json_extract(value,'$.id') FROM json_each(?))",u.id,encoded);
+ if(check.n!==entries.length)fail('Record limit reached.',409);return json({created:changes(r),count:check.n},201)
+}
+async function dealPlan(req,e,u,id){
+ const deal=await ownedRecord(e,u,'ugc',id);if(!['Booked','In production','Submitted','Accepted','Paid'].includes(deal.status))fail('Book the deal before creating deliverables.');
+ const x=await smallJSON(req,2000),format=x.format||'Vertical video';const entries=[];
+ for(let i=1;i<=deal.deliverables_count;i++){
+  const nid=await digest(u.id+':deliverable:'+id+':'+i);
+  const data=await normalize(e,u,'deliverable',{name:deal.name.slice(0,130)+' · Deliverable '+i,ugc_id:id,status:'Planned',format,due:deal.due||'',notes:'Review against the signed brand brief.'});
+  entries.push({id:nid,payload:JSON.stringify(data)})
+ }
+ const now=clock(),encoded=JSON.stringify(entries);
+ const r=await write(e,`INSERT INTO records(id,owner,kind,payload,created,updated) SELECT json_extract(value,'$.id'),?,'deliverable',json_extract(value,'$.payload'),?,? FROM json_each(?) WHERE (SELECT COUNT(*) FROM records WHERE owner=?) + (SELECT COUNT(*) FROM json_each(?) WHERE json_extract(value,'$.id') NOT IN (SELECT id FROM records WHERE owner=?))<=1000 ON CONFLICT(id) DO NOTHING`,u.id,now,now,encoded,u.id,encoded,u.id);
+ const check=await get(e,"SELECT COUNT(*) n FROM records WHERE owner=? AND id IN (SELECT json_extract(value,'$.id') FROM json_each(?))",u.id,encoded);
+ if(check.n!==entries.length)fail('Record limit reached.',409);return json({created:changes(r),count:check.n},201)
+}
+async function importCatalog(req,e,u){
+ const x=await smallJSON(req,220000);if(x.confirm!==true)fail('Confirm that this is authorized catalog and program data.');
+ let parsed;try{parsed=parseCSV(x.csv)}catch(err){fail(err.message)}
+ const required=['catalog_key','product_name','offer_key','offer_name','program'];
+ const optional=['brand','category','product_url','price_cents','facts','evidence','rights','product_status','destination','affiliate_url','product_tag','terms_url','approval_ref','offer_status','valid_until','commission_type','commission_bps','base_cents','fixed_cents'];
+ if(required.some(k=>!parsed.header.includes(k))||parsed.header.some(k=>![...required,...optional].includes(k)))fail('CSV must use the published product and offer template.');
+ const existing=await all(e,"SELECT id,kind,payload FROM records WHERE owner=? AND kind IN ('product','affiliate')",u.id),cache=new Map(existing.map(r=>[r.kind+':'+r.id,r]));
+ const entries=new Map(),seenOffers=new Set();let skipped=0;
+ const intfields=['price_cents','commission_bps','base_cents','fixed_cents'];
+ for(const row of parsed.rows){
+  for(const k of intfields)if(row[k]&&!/^\d+$/.test(row[k]))fail(k+' must be a nonnegative integer in cents or basis points.');
+  const key=str(row.catalog_key,160,true),offerKey=str(row.offer_key,160,true),pid=await digest(u.id+':catalog-product:'+key),oid=await digest(u.id+':catalog-offer:'+offerKey);
+  if(seenOffers.has(oid))fail('Duplicate offer key in catalog.');seenOffers.add(oid);
+  if(!cache.has('product:'+pid)){
+   const product=await normalize(e,u,'product',{catalog_key:key,name:row.product_name,brand:row.brand||'',category:row.category||'',product_url:row.product_url||'',price_cents:Number(row.price_cents||0),facts:row.facts||'',evidence:row.evidence||'',rights:row.rights||'',status:row.product_status||'Research'},cache);
+   const payload=JSON.stringify(product);entries.set(pid,{id:pid,kind:'product',payload});cache.set('product:'+pid,{id:pid,kind:'product',payload});
+  }
+  if(cache.has('affiliate:'+oid)){const prior=JSON.parse(cache.get('affiliate:'+oid).payload);if(prior.product_id!==pid)fail('An existing offer key is assigned to another product.');skipped++;continue;}
+  const offer=await normalize(e,u,'affiliate',{catalog_key:offerKey,name:row.offer_name,product_id:pid,program:row.program,destination:row.destination||'Affiliate link',affiliate_url:row.affiliate_url||'',product_tag:row.product_tag||'',terms_url:row.terms_url||'',approval_ref:row.approval_ref||'',status:row.offer_status||'Prospect',valid_until:row.valid_until||'',commission_type:row.commission_type||'Percent',commission_bps:Number(row.commission_bps||0),base_cents:Number(row.base_cents||0),fixed_cents:Number(row.fixed_cents||0)},cache);
+  entries.set(oid,{id:oid,kind:'affiliate',payload:JSON.stringify(offer)})
+ }
+ if(!entries.size)return json({created:0,skipped:parsed.rows.length},201);
+ const now=clock(),encoded=JSON.stringify([...entries.values()]);
+ const r=await write(e,`INSERT INTO records(id,owner,kind,payload,created,updated) SELECT json_extract(value,'$.id'),?,json_extract(value,'$.kind'),json_extract(value,'$.payload'),?,? FROM json_each(?) WHERE (SELECT COUNT(*) FROM records WHERE owner=?) + (SELECT COUNT(*) FROM json_each(?) WHERE json_extract(value,'$.id') NOT IN (SELECT id FROM records WHERE owner=?))<=1000 ON CONFLICT(id) DO NOTHING`,u.id,now,now,encoded,u.id,encoded,u.id);
+ if(changes(r)!==entries.size)fail('Record capacity or concurrent import changed; existing records preserved. Refresh and reimport.',409);
+ return json({created:changes(r),skipped},201)
+}
+async function importLedger(req,e,u){
+ const x=await smallJSON(req,220000);if(x.confirm!==true)fail('Confirm that the amounts are from actual records, in USD cents.');
+ let parsed;try{parsed=parseCSV(x.csv)}catch(err){fail(err.message)}
+ const required=['network','transaction_id','date','amount_cents','status','direction'];
+ const optional=['name','product_id','affiliate_id','ugc_id','post_id','campaign_id','reference','notes'];
+ if(required.some(k=>!parsed.header.includes(k))||parsed.header.some(k=>![...required,...optional].includes(k)))fail('CSV must use the published ledger template.');
+ const refs=await all(e,"SELECT id,kind,payload FROM records WHERE owner=? AND kind IN ('affiliate','product','ugc','post','campaign')",u.id),cache=new Map(refs.map(y=>[y.kind+':'+y.id,y]));
+ const entries=[],seen=new Set();
+ for(const [i,row] of parsed.rows.entries()){
+  if(!row.network||!row.transaction_id||!/^\d+$/.test(row.amount_cents))fail('CSV row '+(i+2)+': invalid network, transaction or cents.');
+  const network=row.network.toLowerCase(),id=await digest(u.id+':ledger:'+network+':'+row.transaction_id);
+  if(seen.has(id))fail('Duplicate transaction in CSV.');seen.add(id);
+  const data=await normalize(e,u,'ledger',{...row,name:row.name||('Transaction '+row.transaction_id).slice(0,160),network,reference:row.reference||row.transaction_id,amount_cents:Number(row.amount_cents)},cache);
+  entries.push({id,payload:JSON.stringify(data)})
+ }
+ const now=clock(),encoded=JSON.stringify(entries);
+ const res=await write(e,`INSERT INTO records(id,owner,kind,payload,created,updated) SELECT json_extract(value,'$.id'),?,'ledger',json_extract(value,'$.payload'),?,? FROM json_each(?) WHERE (SELECT COUNT(*) FROM records WHERE owner=?) + (SELECT COUNT(*) FROM json_each(?) WHERE json_extract(value,'$.id') NOT IN (SELECT id FROM records WHERE owner=?))<=1000 ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated=excluded.updated WHERE records.owner=excluded.owner AND records.kind='ledger'`,u.id,now,now,encoded,u.id,encoded,u.id);
+ if(changes(res)!==entries.length)fail('Record limit reached.',409);return json({imported:entries.length},201)
+}
 async function recordsRoute(req,e,user,kind,id){
  if(!Object.hasOwn(kinds,kind))fail('Not found.',404);
  if(req.method==='GET'&&id){const row=await get(e,'SELECT * FROM records WHERE id=? AND owner=? AND kind=?',id,user.id,kind);if(!row)fail('Not found.',404);return json(record(row))}
  if(req.method==='GET'&&!id)return json((await all(e,'SELECT * FROM records WHERE owner=? AND kind=? ORDER BY updated DESC LIMIT 500',user.id,kind)).map(record));
- if(req.method==='DELETE'&&id){const r=await write(e,'DELETE FROM records WHERE id=? AND owner=? AND kind=?'+(kind==='job'?" AND json_extract(payload,'$.status')!='Rendering'":''),id,user.id,kind);if(!changes(r))fail('Not found.',404);return json({ok:true})}
+ if(req.method==='DELETE'&&id){
+  const references={product:'product_id',affiliate:'affiliate_id',ugc:'ugc_id',post:'post_id',job:'job_id',deliverable:'deliverable_id'};
+  if(references[kind]){const linked=await get(e,"SELECT id FROM records WHERE owner=? AND id!=? AND json_extract(payload,'$."+references[kind]+"')=? LIMIT 1",user.id,id,id);if(linked)fail('This item is linked to other records. Preserve it or change its status instead.',409);}
+  const r=await write(e,'DELETE FROM records WHERE id=? AND owner=? AND kind=?'+(kind==='job'?" AND json_extract(payload,'$.status')!='Rendering'":''),id,user.id,kind);if(!changes(r))fail('Not found.',404);return json({ok:true})}
  if(req.method!=='POST'&&req.method!=='PUT')fail('Not found.',404);
  const data=await normalize(e,user,kind,await smallJSON(req,30000));
  if(kind==='job'&&data.status!=='Queued')fail('Only the renderer can set job completion status.');
  if(!id&&req.method==='POST'){
-  const nid=uuid(),now=clock();
+  const nid=kind==='ledger'&&data.network?await digest(user.id+':ledger:'+data.network.toLowerCase()+':'+data.transaction_id):uuid(),now=clock();
+  if(kind==='ledger'&&data.network){data.network=data.network.toLowerCase();const prior=await get(e,'SELECT id FROM records WHERE id=? AND owner=?',nid,user.id);if(prior)fail('Transaction already recorded. Edit it or reimport the official row.',409)}
   const r=await write(e,'INSERT INTO records SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM records WHERE owner=?)<1000',nid,user.id,kind,JSON.stringify(data),now,now,user.id);
   if(!changes(r))fail('Record limit reached.',409);return json({id:nid,kind,...data,created:now,updated:now},201)
  }
- if(id&&req.method==='PUT'){const r=await write(e,'UPDATE records SET payload=?,updated=? WHERE id=? AND owner=? AND kind=?'+(kind==='job'?" AND json_extract(payload,'$.status') IN ('Queued','Failed','Canceled')":''),JSON.stringify(data),clock(),id,user.id,kind);if(!changes(r))fail('Not found.',404);return json({id,kind,...data})}
+ if(id&&req.method==='PUT'){if(['product','affiliate'].includes(kind)){const prior=await ownedRecord(e,user,kind,id);data.catalog_key=prior.catalog_key||''}if(kind==='ledger'){const prior=await ownedRecord(e,user,'ledger',id);if(data.network.toLowerCase()!==(prior.network||'').toLowerCase()||data.transaction_id!==(prior.transaction_id||''))fail('Network and transaction ID are immutable. Delete/reimport only if correcting an ID.');data.network=data.network.toLowerCase()}const r=await write(e,'UPDATE records SET payload=?,updated=? WHERE id=? AND owner=? AND kind=?'+(kind==='job'?" AND json_extract(payload,'$.status') IN ('Queued','Failed','Canceled')":''),JSON.stringify(data),clock(),id,user.id,kind);if(!changes(r))fail('Not found.',404);return json({id,kind,...data})}
  fail('Not found.',404)
 }
 async function batchClips(req,e,u){
  const x=await smallJSON(req,30000),sources=x.sources,requestId=str(x.request_id,64,true);
  if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(requestId)||!Array.isArray(sources)||sources.length<1||sources.length>12||x.authorized!==true)fail('Select 1–12 authorized sources.');
+ const refs=await all(e,"SELECT id,kind,payload FROM records WHERE owner=? AND kind IN ('product','affiliate','ugc')",u.id),cache=new Map(refs.map(r=>[r.kind+':'+r.id,r]));
  const entries=[],seen=new Set();
  for(const item of sources){
   if(!item||!['cloud','local'].includes(item.type))fail('Invalid source.');
   const id=str(item.id,64,true),key=item.type+':'+id;if(seen.has(key))fail('Duplicate source.');seen.add(key);
   const source=item.type==='cloud'?await get(e,"SELECT name FROM assets WHERE id=? AND owner=? AND state='ready' AND mime LIKE 'video/%'",id,u.id):await get(e,'SELECT name FROM local_sources WHERE id=? AND owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?))',id,u.id,clock()-300000,clock()-ONLINE);
   if(!source)fail('Source unavailable.');
-  const data=await normalize(e,u,'job',{...(x.settings||{}),title:source.name.slice(0,160),format:'clip',source_id:item.type==='cloud'?id:'',local_source_id:item.type==='local'?id:'',status:'Queued'});
+  const data=await normalize(e,u,'job',{...(x.settings||{}),title:source.name.slice(0,160),format:'clip',source_id:item.type==='cloud'?id:'',local_source_id:item.type==='local'?id:'',status:'Queued'},cache);
   entries.push({id:await digest(u.id+':'+requestId+':'+key),payload:JSON.stringify(data)});
  }
  const timestamp=clock();
@@ -375,7 +543,8 @@ async function rendererAgent(req,e,path){
    job=await get(e,'SELECT * FROM records WHERE id=? AND owner=?',job.id,u.id);
   }
   const j=record(job),a=j.source_id?await get(e,"SELECT * FROM assets WHERE id=? AND owner=? AND state='ready'",j.source_id,u.id):null;
-  return json({job:j,claim,source:a?publicAsset(a):null})
+  const photo=j.product_asset_id?await get(e,"SELECT * FROM assets WHERE id=? AND owner=? AND state='ready' AND mime LIKE 'image/%'",j.product_asset_id,u.id):null;
+  return json({job:j,claim,source:a?publicAsset(a):null,photo:photo?publicAsset(photo):null})
  }
  if(parts[0]==='finish'&&req.method==='POST'){
   const x=await smallJSON(req,125000),id=str(x.job_id,64,true),claim=str(x.claim,64,true),status=x.status;
@@ -413,6 +582,13 @@ async function rendererAgent(req,e,path){
 }
 async function api(req,e,u,path){
  const parts=path.split('/').filter(Boolean);
+ if(parts[0]==='commerce'&&req.method==='POST'){
+  if(parts[1]==='promo')return createPromo(req,e,u);
+  if(parts[1]==='promo-batch')return promoBatch(req,e,u);
+  if(parts[1]==='import-catalog')return importCatalog(req,e,u);
+  if(parts[1]==='plan'&&parts[2])return dealPlan(req,e,u,parts[2]);
+  if(parts[1]==='import-ledger')return importLedger(req,e,u);
+ }
  if(parts[0]==='workspace'&&req.method==='GET')return json(await workspace(e,u));
  if(parts[0]==='production'&&req.method==='GET'){const p=await production(e,u);return json(new URL(req.url).searchParams.get('rev')===p.revision?{unchanged:true,revision:p.revision}:p)}
  if(parts[0]==='automation'){if(req.method==='GET')return json(await automation(e,u));if(req.method==='PUT')return saveAutomation(req,e,u)}

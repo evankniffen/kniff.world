@@ -271,8 +271,15 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
                 w=csv.DictWriter(f,fieldnames=['file','title','caption','disclosure','start_seconds','duration_seconds','captions']);w.writeheader();w.writerows({k:(chr(39)+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()} for row in clip_rows)
         update('Verifying export files',80)
         dump(folder/'render_manifest.json',{'id':jid,'job':j,'files':[{'name':p.name,'bytes':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in assets],'video_outputs':clips,'created':now(),'publishing_status':'not_published'})
-        caption='\n\n'.join(x for x in [str(j.get('caption',j['title'])),str(j.get('disclosure','')),str(j.get('affiliate_url',''))] if x)
+        caption=str(j.get('caption',j['title']));disclosure=str(j.get('disclosure',''));url=str(j.get('affiliate_url',''))
+        if disclosure and not caption.startswith(disclosure):caption=disclosure+'\n\n'+caption
+        if url and url not in caption:caption+='\n\n'+url
         (folder/'caption.txt').write_text(caption,encoding='utf-8')
+        if j.get('product_id') or j.get('affiliate_id') or j.get('ugc_id'):
+            # Product tag is for the publisher, never inserted into a fake public link.
+            files=[x['file'] for x in clips] if clips else [p.name for p in assets if p.suffix.lower()=='.jpg']
+            package={'product_id':j.get('product_id',''),'affiliate_id':j.get('affiliate_id',''),'ugc_id':j.get('ugc_id',''),'files':files,'caption':caption,'affiliate_url':url,'product_tag':j.get('product_tag',''),'disclosure':disclosure,'status':'review_required'}
+            dump(folder/'commerce_package.json',package)
         c.execute("UPDATE jobs SET status='ready' WHERE id=?",(jid,));c.commit()
         print(f"READY {jid} {folder} ({len(assets)} assets)")
         return jid

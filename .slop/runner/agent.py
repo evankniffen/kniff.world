@@ -155,6 +155,8 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None):
         with tempfile.TemporaryDirectory(prefix='slop-render-') as work:
             base=pathlib.Path(work)
             job={'title':j['title'],'format':j['format'],'rights':{'basis':'licensed','commercial_use':True,'evidence':j['rights']},'monetization':j['monetization'],'offer_id':j.get('offer_id',''),'disclosure':j.get('disclosure',''),'caption':j.get('brief','')}
+            for field in ('affiliate_url','product_tag','product_id','affiliate_id','ugc_id'):
+                if j.get(field):job[field]=j[field]
             if j['format']=='clip':
                 if j.get('local_source_id'):
                     source=(local_paths or {}).get(j['local_source_id'])
@@ -187,6 +189,13 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None):
                 for line in j.get('slides','').splitlines():
                     if line.strip():
                         heading,_,body=line.partition('|');slides.append({'heading':heading.strip(),'body':body.strip()})
+                if j.get('product_asset_id'):
+                    photo=payload.get('photo')
+                    if not photo:raise ValueError('Approved product photo is no longer available.')
+                    ext={'image/png':'.png','image/jpeg':'.jpg'}.get(photo['mime'])
+                    if not ext:raise ValueError('Product photo must be JPEG or PNG.')
+                    p=base/('approved-product'+ext);p.write_bytes(api.request('assets/'+photo['id']+'/file',binary=True))
+                    if slides:slides[0]['image']=p.name
                 job['slides']=slides
             out=exports/jid if exports else base/'output'
             result=do_render(job,base,out,checkpoint=check,recover=True,verified_source=verified_source)

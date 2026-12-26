@@ -2,6 +2,56 @@
 
 An isolated, no-dependency Cloudflare Worker application intended for `https://kniff.world/slop`. All records and media are server-side. This folder is not a GitHub Pages application; **do not copy the UI to the static site or embed a gate password in JavaScript**. No existing site content, links, theme, or navigation need to change.
 
+## V4: commerce and monetization workspace
+
+SLOP now has an integrated commerce catalog, product creative pipeline, affiliate program tracking, UGC deal workflow and a reconciled cash ledger. It makes production and bookkeeping easier, but does not create sales, approve affiliate accounts, invent earnings or automatically enroll in programs.
+
+### Affiliate / product workflow
+
+1. In **Commerce → Products**, add a real product, recorded listing price, official URL, at least two distinct verified facts (one per line, 160 characters each), evidence for the facts, documented commercial-use rights, and an optional authorized photo from the Media library. Mark it **Ready** only after review.
+2. Add an affiliate offer linked to that product. Record the actual program, approved URL or platform product tag, terms, approval evidence, expiry date and commission terms. **Approved** is your record of a genuine approval, not a provider-side verification. Leave unapproved offers as Prospect.
+3. **Make promo** produces a queued vertical MP4 or carousel using only the confirmed facts and optionally the original/authorized photo. Choose Feature overview, Quick explainer or Buying checklist; the renderer adds a clear relationship disclosure. **Batch promos** creates one promo for each of up to eight distinct approved products. It rejects expired/unapproved offers, missing rights or unsupported facts, and replayed batch requests don't create duplicate jobs.
+4. Local exports include `commerce_package.json` with the exact affiliate URL, platform tag (if applicable), original caption, disclosure and product/offer/deal IDs, plus the video or slide files. Local outputs require review; no automatic public posting or tag application. Use **Draft post** from rendered outputs to carry attribution, caption and disclosure into the Posts workspace. For authorized recorded promotional footage, choose the related approved affiliate offer or booked UGC deal in a clip job/batch.
+5. Record official post metrics with source and reporting date. Copy affiliate links verbatim; SLOP does not create redirects, rewrite tracking parameters, manufacture engagement or pretend to receive first-hand product experiences. Use official product tagging in the applicable social platform itself.
+
+### Bulk catalog import
+
+Commerce → Import catalog → CSV template. Take actual merchant/program records you are authorized to use and normalize them into the published template (no automatic external scraping). Required keys:
+
+```csv
+catalog_key,product_name,offer_key,offer_name,program
+```
+
+Use stable, merchant/program-namespaced keys to avoid collisions. Optional columns include brand, category, product URL, price in USD cents, multiline verified facts (CSV-quoted), evidence, rights, product status, exact affiliate URL or tag, terms, approval reference, offer status/expiry, commission type (Percent or Fixed), commission basis points, commissionable order value and fixed payout in cents. Each import accepts up to 100 catalog rows. Imported products default to Research and offers to Prospect. Existing keys are skipped rather than overwriting reviewed records. Product photos are uploaded separately and attached in the catalog.
+
+### UGC deals and clipping campaigns
+
+Use **UGC deals** to save leads, brand contact references, agreement, relationship (Paid / Gifted / Other), fee, usage scope, license expiration, delivery deadline, included revisions and actual booked deliverables. A paid booked deal requires a positive agreed fee plus agreement/rights evidence and due date.
+
+- **Pitch draft** creates a truthful unsent outreach draft for a prospect. No contact harvesting or mass sending.
+- **Plan** creates the contracted count of deliverables for a selected format (video, raw footage, photo, carousel, script or other), without duplicating an existing checklist.
+- **Brief** exports the agreed scope, verified product information and filming/review checklist. **Invoice draft** exports a text draft with the agreed total and placeholders for payment terms, deposits, invoice number and applicable tax. It does not send an invoice or collect funds.
+- Link an output job or media item to a deliverable and track review/revision/acceptance. Record confirmation evidence before marking accepted/delivered.
+- Booked fees and paid-stage labels are not cash receipts; use **Record cash** only when you have the actual statement/receipt. Campaigns show an illustrative estimate for approved per-post or CPM records, never a guaranteed payout.
+
+### Profit / reconciled cash ledger
+
+Revenue shows settled income, settled expenses/refunds, net settled cash and pending income separately. The net number is only the cash records entered (not tax-accounting profit, and not net of missing costs). Log verified costs including product samples, tools, subscriptions and campaign expenses. Reversed transactions are excluded; record a separate Refund only when a separate cash clawback actually occurred, to avoid double-counting.
+
+Each offer shows commission per eligible conversion, recorded clicks/orders, attributed actual net cash and an optional **scenario** net per 1,000 views. Percentage offers use a user-supplied commissionable order value and commission basis points. The scenario formula is 1,000 × assumed CTR × assumed click-to-order conversion × commission − assumed costs per 1,000 views. Assumptions are not measurements; unknown scenarios show no estimate. The actual amounts are sourced only from your ledger. Post-linked records inherit consistent attribution. A settled entry requires an actual receipt/transaction reference.
+
+Use Revenue → Import statement to reconcile normalized official CSV data:
+
+```csv
+network,transaction_id,date,amount_cents,status,direction,affiliate_id,ugc_id,post_id,reference
+```
+
+Required: network, transaction ID, YYYY-MM-DD date, integer nonnegative USD cents, status (Pending / Settled / Reversed), direction (Income / Expense / Refund). Optional: name, product/affiliate/UGC/post/campaign IDs, reference, notes. Find product/offer IDs with Copy ID in Commerce. Lowercased network plus transaction ID determines a stable per-workspace record: importing a later official status replaces that record rather than counting a second payout. Duplicate IDs in one file are rejected. Confirm data before import; 1–100 rows each. Existing manual ledger entries remain valid with Income as their default direction. Export ledger CSV for bookkeeping. Import does not contact a provider, and non-USD reports must be reconciled separately before entering dollar figures.
+
+Disclosure/rights: commercial slides and clips carry a clear in-creative disclosure; creator must review and use any required platform disclosure controls. Do not claim personal use unless genuine; verify all claims and commercial-use rights. See the FTC influencer guidance at https://www.ftc.gov/node/60343. SLOP cannot independently verify licenses, claims, or approval of external offers. No automated TikTok Shop enrollment, provider statement sync, sales checkout, creator payout, product tagging, mass outreach or public publishing was added. Those require official supported integrations and account permissions. All commerce records remain within the signed-in partner's private workspace.
+
+V4 needs the latest Worker and renderer code together. The existing record table stores new typed records; no destructive database migration. Run the existing schema command as usual. Product photo/real MP4 rendering, cash calculations, batch idempotency, catalog imports, attribution isolation and UGC plans are covered by local tests.
+
 ## V3: reliable automatic production
 
 - Production is the default screen, with real renderer connection status, automatic-inbox preset controls, compact queue counters, status filters, 25-job pagination and live stage/progress. A single workspace load replaces separate resource requests. The production screen polls only while visible, pauses during forms, uses a compact summary and revision check, and does not replace the search input on every update.
@@ -98,7 +148,7 @@ bash test/all.sh
 # Or start the private local development fixture:
 node test/local.mjs
 ```
-Local preview: http://localhost:8765/slop (test-only in-memory database, access code `local-test-code`, test owner key: 64 lowercase 'a' characters; these are fake fixtures and never accepted by production). The preview binds to loopback only. Do not deploy this test harness or store real credentials in it. The server-side and agent tests use local SQLite, not live Cloudflare. Tests cover local catalog scope, idempotent batch queueing, actual 1080×1920 captioned video rendering using a supplied SRT, no duplicate auto-queue on repeat, stale lease recovery, cancellation, duplicate claim and finish replay, resumable browser/render uploads, scoped automation preferences, and private upload duplicate reservations. The browserless UI smoke exercises the actual client code with mocked DOM and fetch, not a full browser. The faster-whisper model installation/inference, full browser visual QA, Windows launcher and live OAuth have not been completed in this environment.
+Local preview: http://localhost:8765/slop (test-only in-memory database, access code `local-test-code`, test owner key: 64 lowercase 'a' characters; these are fake fixtures and never accepted by production). The preview binds to loopback only. Do not deploy this test harness or store real credentials in it. The server-side and agent tests use local SQLite, not live Cloudflare. Tests cover local catalog scope, idempotent batch queueing, actual 1080×1920 captioned video rendering using a supplied SRT, no duplicate auto-queue on repeat, stale lease recovery, cancellation, duplicate claim and finish replay, resumable browser/render uploads, scoped automation preferences, and private upload duplicate reservations. The commerce regression suite also verifies offer approval/expiry, catalog and statement imports, actual vs modeled cash, scoped UGC deliverables and a real product-photo MP4. The browserless UI smoke exercises the actual client code with mocked DOM and fetch, not a full browser. The faster-whisper model installation/inference, full browser visual QA, Windows launcher and live OAuth have not been completed in this environment.
 
 ## Privacy and security boundaries
 

@@ -7,6 +7,10 @@ const el={innerHTML:''},mc={innerHTML:'',querySelectorAll:()=>[]},modal={open:fa
 const elements={app:el,modal,'modal-content':mc,notice};
 const doc={hidden:false,activeElement:null,getElementById:id=>elements[id]||null,querySelector:()=>null,addEventListener:(name,cb)=>{handlers[name]=cb}};
 const fixture={me:{name:'Test',role:'member',youtube:false,storage:{used:0,limit:40000000,fileLimit:16000000}},revision:'rev1',device:{connected:true,online:true,allow_auto:true},preset:{enabled:true,rights:'Owned',brief:'Context',clip_seconds:35,max_clips:3,caption_mode:'Auto speech',crop:'Fit with blur',caption_style:'Bold',selection:'Highlights',retain_audio:'Mute',export_mode:'Local only'},local:[{id:'a'.repeat(64),name:'<script>footage</script>',size:12345,has_srt:true}],job:[{id:'b'.repeat(64),title:'Rendering test',format:'clip',status:'Rendering',stage:'Encoding clip 1/2',progress:51,created:1,updated:2,output_count:0,media_count:0}],assets:[],links:[],privateUploads:[],channel:[],campaign:[],partner:[],post:[],ledger:[],invites:[],members:[]};
+fixture.product=[{id:'p1',name:'Verified tray',brand:'Test',status:'Ready',price_cents:2000,facts:'One\nTwo'}];
+fixture.affiliate=[{id:'o1',name:'Approved fixture',product_id:'p1',program:'Example network',status:'Approved',commission_type:'Percent',commission_bps:1000,affiliate_url:'https://example.com/ref'}];
+fixture.ugc=[{id:'u1',name:'Brand deal',brand:'Test brand',status:'Booked',product_id:'p1',fee_cents:50000,deliverables_count:3,due:'2027-01-15'}];
+fixture.deliverable=[];fixture.commerce={actual:{net:700,settledIncome:1000,settledExpense:300,pendingIncome:500},offers:[{id:'o1',commission:200,actual:{net:700,settledIncome:1000},clicks:30,orders:2,scenario:{net:200}}],deals:[{id:'u1',actual:{settledIncome:0},accepted:0}],campaigns:[]};
 globalThis.document=doc;globalThis.window={scrollTo(){}};globalThis.location={href:'https://kniff.world/slop',assign(){}};
 globalThis.history={replaceState(){}};
 const savedTimeout=globalThis.setTimeout;globalThis.setTimeout=()=>0;
@@ -23,6 +27,13 @@ try{
  await click('job-outputs','b'.repeat(64));assert.match(mc.innerHTML,/safe\/path/);modal.close();
  handlers.visibilitychange();await new Promise(setImmediate);
  assert.ok(calls.includes('/slop/api/production?rev=rev1'));
+ await click('go','commerce');assert.match(el.innerHTML,/Approved fixture/);assert.match(el.innerHTML,/Scenario net/);
+ await click('promo-batch');assert.match(mc.innerHTML,/Verified tray/);assert.match(mc.innerHTML,/verified the facts/);modal.close();
+ await click('commerce-tab','products');assert.match(el.innerHTML,/Verified tray/);
+ await click('go','ugc');assert.match(el.innerHTML,/Brand deal/);assert.match(el.innerHTML,/Invoice draft/);
+ await click('deal-plan','u1');assert.match(mc.innerHTML,/Create deliverables/);modal.close();
+ await click('go','ledger');assert.match(el.innerHTML,/Net settled cash/);assert.match(el.innerHTML,/\$7.00/);
+ await click('ledger-import');assert.match(mc.innerHTML,/USD cents/);modal.close();
  assert.equal(calls.filter(x=>x.endsWith('/workspace')).length,1);
  console.log('UI SMOKE PASS: initial production, progress, escaped names, automation, batch selection, output dialog and revision polling.');
 }finally{globalThis.setTimeout=savedTimeout}
