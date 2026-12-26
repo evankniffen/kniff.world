@@ -220,7 +220,7 @@ async function recoverExpired(e,u){
  ]);
 }
 async function production(e,u,recover=true){
- if(recover)await recoverExpired(e,u);
+ if(recover){await recoverExpired(e,u);await retireLegacySamples(e,u)}
  const [jobs,local,device,preset]=await Promise.all([all(e,`SELECT id,kind,created,updated,json_object('title',json_extract(payload,'$.title'),'format',json_extract(payload,'$.format'),'clip_profile',json_extract(payload,'$.clip_profile'),'required_renderer_version',json_extract(payload,'$.required_renderer_version'),'youtube_url',json_extract(payload,'$.youtube_url'),'status',json_extract(payload,'$.status'),'stage',json_extract(payload,'$.stage'),'progress',json_extract(payload,'$.progress'),'attempts',json_extract(payload,'$.attempts'),'local_count',json_extract(payload,'$.local_count'),'output_count',COALESCE(json_array_length(payload,'$.outputs'),0),'media_count',COALESCE(json_array_length(payload,'$.media'),0),'export_folder',json_extract(payload,'$.export_folder'),'offer_id',json_extract(payload,'$.offer_id'),'product_id',json_extract(payload,'$.product_id'),'affiliate_id',json_extract(payload,'$.affiliate_id'),'ugc_id',json_extract(payload,'$.ugc_id'),'failure',substr(json_extract(payload,'$.failure'),1,300),'processing_ms',json_extract(payload,'$.processing_ms')) AS payload FROM records WHERE owner=? AND kind='job' ORDER BY created DESC LIMIT 1000`,u.id),all(e,'SELECT id,name,size,has_srt FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE),deviceState(e,u),automation(e,u)]);
  const result={job:jobs.map(jobSummary),local,device:{...device,seen:0},preset};return {...result,revision:await digest(JSON.stringify(result))};
 }
@@ -360,6 +360,11 @@ async function seedEarn(e,u,samples=false){
  if(saved.length!==entries.length)fail('Record limit reached. Existing records left intact.',409);
  return json({created:changes(r),total:entries.length},201)
 }
+async function retireLegacySamples(e,u){
+ const ids=await Promise.all(specSamples.map((_,i)=>digest(u.id+':earn-v1:spec-'+i)));
+ const r=await write(e,"UPDATE records SET payload=json_set(payload,'$.status','Canceled','$.stage','Legacy graphic draft retired'),updated=? WHERE owner=? AND kind='job' AND id IN (SELECT value FROM json_each(?)) AND json_extract(payload,'$.status')='Queued' AND json_extract(payload,'$.format')='promo' AND json_extract(payload,'$.review_retry') IS NOT 1",clock(),u.id,JSON.stringify(ids));
+ return changes(r);
+}
 async function earnRoute(req,e,u,parts){
  if(parts.length===1&&req.method==='GET'){
   const records=await all(e,"SELECT id,kind FROM records WHERE owner=? AND kind IN ('campaign','partner','product','job')",u.id),ids=new Set(records.map(r=>r.id));
@@ -368,11 +373,7 @@ async function earnRoute(req,e,u,parts){
  }
  if(parts.length===2&&parts[1]==='seed'&&req.method==='POST')return seedEarn(e,u,false);
  if(parts.length===2&&parts[1]==='samples'&&req.method==='POST')fail('Graphic portfolio generation retired. Create a video from original or authorized footage.',410);
- if(parts.length===2&&parts[1]==='retire-samples'&&req.method==='POST'){
-  const ids=await Promise.all(specSamples.map((_,i)=>digest(u.id+':earn-v1:spec-'+i)));
-  const r=await write(e,"UPDATE records SET payload=json_set(payload,'$.status','Canceled','$.stage','Legacy graphic draft retired'),updated=? WHERE owner=? AND kind='job' AND id IN (SELECT value FROM json_each(?)) AND json_extract(payload,'$.status')='Queued' AND json_extract(payload,'$.format')='promo'",clock(),u.id,JSON.stringify(ids));
-  return json({canceled:changes(r)});
- }
+ if(parts.length===2&&parts[1]==='retire-samples'&&req.method==='POST')return json({canceled:await retireLegacySamples(e,u)});
  if(parts.length===2&&parts[1]==='kit'&&req.method==='GET')return response(productKit.body,200,'text/markdown; charset=utf-8',{'content-disposition':'attachment; filename="creator-operations-kit.md"'});
  if(parts.length===2&&parts[1]==='quote'&&req.method==='POST'){
   const x=await smallJSON(req,1500),q=quoteCampaign(x.campaign,x.platform,x.views,x.cost);if(!q)fail('Select an accepting snapshot, platform, and valid integer views and costs.');return json(q)
@@ -908,7 +909,7 @@ async function rendererAgent(req,e,path){
  if(parts[0]==='next'&&req.method==='POST'){
   const x=await smallJSON(req,4000),claim=x.claim||token();if(!/^[a-f0-9]{64}$/.test(claim))fail('Invalid claim.');
   const hash=await digest(claim);
-  await recoverExpired(e,u);
+  await recoverExpired(e,u);await retireLegacySamples(e,u);
   let job=await get(e,"SELECT r.* FROM records r JOIN agent_claims a ON a.job=r.id WHERE a.owner=? AND a.hash=? AND a.created>? AND json_extract(r.payload,'$.status')='Rendering'",u.id,hash,clock()-LEASE);
   if(!job){
    job=await get(e,"SELECT * FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND COALESCE(json_extract(payload,'$.required_renderer_version'),0)<=? AND ((json_extract(payload,'$.review_retry')=1 AND ?=1) OR (COALESCE(json_extract(payload,'$.review_retry'),0)=0 AND (COALESCE(json_extract(payload,'$.youtube_url'),'')='' OR ?=1) AND (COALESCE(json_extract(payload,'$.local_source_id'),'')='' OR EXISTS(SELECT 1 FROM local_sources WHERE owner=? AND id=json_extract(records.payload,'$.local_source_id') AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)))))) ORDER BY created LIMIT 1",u.id,Number.isInteger(x.renderer_version)&&x.renderer_version>=0?x.renderer_version:0,Number.isInteger(x.renderer_version)&&x.renderer_version>=10?1:0,x.accept_url===true&&u.role==='owner'&&Number.isInteger(x.renderer_version)&&x.renderer_version>=8?1:0,u.id,clock()-300000,clock()-ONLINE);

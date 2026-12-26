@@ -56,6 +56,8 @@ test('Earn snapshots, safe idempotent owner-specific seed, kit, commercial-job a
  r=await call(e,a,'earn/retire-samples',{});assert.equal((await r.json()).canceled,0);
  assert.equal((await(await call(e,a,'records/job/'+seedId(0))).json()).status,'Canceled');
  assert.equal((await(await call(e,a,'records/job/'+seedId(1))).json()).status,'Rendering');
+ put.run(seedId(2),JSON.stringify({...p,title:'Portfolio sample — Legacy',status:'Queued',format:'promo'}),Date.now(),Date.now());
+ await call(e,a,'workspace');assert.equal((await(await call(e,a,'records/job/'+seedId(2))).json()).status,'Canceled');
  const video={source_type:'url',source:'https://www.youtube.com/watch?v=abcdefghijk',relationship:'campaign',relationship_id:c.id,authorized:true,rights:'Test permission fixture, source video and speech',brief:'Complete authorized moment',clip_profile:'YouTube Shorts',export_mode:'Local only'};
  r=await call(e,a,'real-video',video);assert.equal(r.status,201,await r.clone().text());const real=await r.json();assert.equal(real.item.format,'clip');assert.equal(real.item.campaign_id,c.id);assert.equal(real.item.disclosure,'Ad • Paid clipping campaign.');assert.equal(real.item.export_mode,'Local only');
  r=await call(e,a,'real-video',video);assert.equal((await r.json()).created,false);
