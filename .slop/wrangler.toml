@@ -1,0 +1,15 @@
+name = "kniff-slop"
+main = "worker.mjs"
+compatibility_date = "2026-12-25"
+workers_dev = false
+preview_urls = false
+routes = [
+  { pattern = "kniff.world/slop", zone_name = "kniff.world" },
+  { pattern = "kniff.world/slop/*", zone_name = "kniff.world" }
+]
+[vars]
+ORIGIN = "https://kniff.world"
+[[d1_databases]]
+binding = "DB"
+database_name = "slop-private"
+database_id = "REPLACE_WITH_D1_ID"
