@@ -341,7 +341,7 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
                 if profile=='Snapchat Spotlight' and length<30:notes+='; under 30 s — below Spotlight monetization duration'
                 if profile=='TikTok' and length<60:notes+='; under 1 minute — discovery edit, below Creator Rewards duration'
                 # Explicit hook remains an author-provided overlay; automatic hook is exact source speech.
-                editorial={'editorial_version':15,'clip_profile':profile,'clip_strategy':strategy,'hook':hook,'edit_notes':notes,
+                editorial={'editorial_version':16,'clip_profile':profile,'clip_strategy':strategy,'hook':hook,'edit_notes':notes,
                            'source_start':round(start,3),'source_end':round(start+length,3),
                            'boundary_confidence':getattr(choice,'boundary_confidence',None),
                            'quality_flags':list(dict.fromkeys([*getattr(choice,'quality_flags',()),*copy_flags]))[:8],

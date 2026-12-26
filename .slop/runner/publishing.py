@@ -76,22 +76,11 @@ def copy_for(title,transcript,context='',disclosure='',affiliate_url='',profile=
         prefix=excerpt[:max(1,limit-1)]
         description=(prefix.rsplit(' ',1)[0] or prefix).rstrip('.,:;')+'…' if len(excerpt)>limit else excerpt
     if not description:description=tidy(context)[:limit] or tidy(title)[:160]
-    words=re.findall(r"[^\W\d_][\w]*",excerpt.casefold(),re.UNICODE)
-    keywords=terms(excerpt)
-    counts=Counter(w for w in words if w in keywords and w not in STOP and 4<=len(w)<=24 and w.isalnum())
-    pairs=Counter(a+b for a,b in zip(words,words[1:]) if a in counts and b in counts and a!=b and len(a+b)<=26)
-    title_words=terms(title)
-    ranked=sorted(counts,key=lambda w:(-(counts[w]*2+int(w in title_words)),words.index(w),w))
-    tags=[profile['platform_tag']] if profile['platform_tag'] else []
-    # Prefer relevant source keywords; never inject viral/trending hashtags or a
-    # guessed branded trend. Keep tag sets tight, platform tag where appropriate.
-    for w in ranked[:3]:tags.append('#'+w)
-    if pairs:
-        phrase=pairs.most_common(1)[0][0]
-        if '#'+phrase not in tags:tags.append('#'+phrase)
-    elif len(ranked)>3:tags.append('#'+ranked[3])
-    caption='\n\n'.join(x for x in (tidy(disclosure),description,affiliate_url,' '.join(tags)) if x)
-    return {'description':description,'hashtags':' '.join(tags),'post_caption':caption[:4000]}
+    # Legacy callers retain a single-word fallback; the editorial pipeline
+    # chooses stronger multi-word topic phrases instead.
+    hashtags=_discovery_tags(excerpt,title,description,profile,phrases=False)
+    return {'description':description,'hashtags':hashtags,
+            'post_caption':_post_caption(description,hashtags,disclosure,affiliate_url)}
 
 # V13: title/description construction from the actual selected moment. The
 # source title supplies a topic anchor, never an unsupported claim. We do
@@ -118,31 +107,98 @@ def _clean_title(s):
 def _anchor(source_title, excerpt):
     title=tidy(source_title)
     if not title:return ''
-    # Series/event names after a pipe are often the most specific source
-    # context (e.g. a named awards event), not fabricated clip claims.
-    parts=[p.strip(' -–—:') for p in re.split(r'\|| · ',title) if p.strip()]
-    for p in reversed(parts):
-        if 2<=len(p.split())<=7 and 5<=len(p)<=55 and not WEAK_OPEN.match(p):
-            useful=terms(p)-ANCHOR_STOP
-            if len(useful)>=1 and (len(parts)>1 or useful & terms(excerpt)):
-                return p
+    # Even a genuine source title may refer to a completely different
+    # subject or disclose the payoff. Only use a short title phrase which
+    # actually occurs in the clip. Never infer a guest, event or product.
+    for part in re.split(r'\|| · ',title):
+        p=part.strip(' -–—:')
+        if (2<=len(p.split())<=7 and 5<=len(p)<=55
+            and not WEAK_OPEN.match(p) and len(terms(p)-ANCHOR_STOP)>=2
+            and re.search(r'(?<!\w)'+re.escape(p)+r'(?!\w)',excerpt,re.I)):
+            return p
     return ''
 
-def _topic_phrases(excerpt):
-    # Prefer actual adjacent content words from the source, avoid arbitrary
-    # concatenated keyword pairs or unverified named entities.
-    repeated=Counter(t for t in words_safe(excerpt) if len(t)>3 and t not in ANCHOR_STOP)
-    phrases=Counter()
-    for sentence in complete_sentences(excerpt):
-        tokens=re.findall(r"[^\W\d_][\w’'-]*",sentence,flags=re.UNICODE)
-        for a,b in zip(tokens,tokens[1:]):
-            aa,bb=a.casefold(),b.casefold()
-            if aa!=bb and min(len(aa),len(bb))>=3 and aa not in ANCHOR_STOP and bb not in ANCHOR_STOP and (aa in repeated or bb in repeated):
-                phrases[a+' '+b]+=1
-    return sorted(phrases,key=lambda p:(-(phrases[p]*4+sum(repeated.get(t.casefold(),0) for t in p.split())),len(p),p.casefold()))
+# Search-like phrases, not concatenations of arbitrary neighboring words.
+# Keep the extraction deliberately conservative, avoiding claims, numbers,
+# pronouns, common verb/adverb pairs and generic engagement bait.
+TAG_STOP=ANCHOR_STOP | set("""
+    ad ads sponsored sponsor sponsorship paid affiliate promotion promotional
+    viral trending fyp fy foryou shorts reels spotlight youtube tiktok instagram facebook
+    during eight nine seven six ten eleven twelve hundred thousand hours hour
+    minutes minute seconds second days years weeks months tested test last lasted
+    final finally again after before through whenever remained always really
+    sometimes usually almost exactly clearly suddenly correct entire whole same
+    direct actually amazing insane shocking unbelievable biggest greatest ultimate
+    check checks checked keep keeps keeping kept improve improves improved
+    affect affects affecting affect explain explains explained control controlled
+    uncontrolled compared compare compares learn learns learned happen happens
+    get gets got give gives given bring brings tells tell listen listens listening
+    show shows shown move moves moving reveal reveals revealed watch watches
+    why how when where who whose whom what which these those them they their
+    might must cannot nothing neither nor both either each enough onto near
+    still only just even without inside outside rather together across
+    asr source authorized highlight highlights fixture excerpt review
+    """.split())
+_TOKEN = re.compile(r"[^\W\d_]+",flags=re.UNICODE)
 
 def words_safe(text):
-    return re.findall(r"[^\W\d_][\w]*",text.casefold(),flags=re.UNICODE)
+    return _TOKEN.findall(tidy(text).casefold())
+
+def _content_word(w):
+    return len(w)>=3 and len(w)<=28 and w not in TAG_STOP and w.isalpha() and w in terms(w)
+
+def _topic_phrases(excerpt,headline='',description=''):
+    found=Counter()
+    for m in re.finditer(r'(?<!\w)(?=([^\W\d_]+) +([^\W\d_]+)(?!\w))',tidy(excerpt),re.UNICODE):
+        a,b=(x.casefold() for x in m.groups())
+        if a!=b and len(a+b)<=32 and _content_word(a) and _content_word(b):
+            found[a+' '+b]+=1
+    topic_words=Counter(w for w in words_safe(excerpt) if _content_word(w))
+    def rank(phrase):
+        # Recurring phrases are strongest. Then prioritize phrases actually
+        # shared by the headline/description and spoken excerpt.
+        return (found[phrase]*7+
+                5*bool(re.search(r'(?<!\w)'+re.escape(phrase)+r'(?!\w)',headline,re.I))+
+                3*bool(re.search(r'(?<!\w)'+re.escape(phrase)+r'(?!\w)',description,re.I))+
+                min(4,sum(topic_words[w] for w in phrase.split())))
+    return sorted(found,key=lambda p:(-rank(p),len(p),p))
+
+def _hashtag(phrase):
+    words=phrase.split()
+    # CamelCase improves legibility for multi-word hashtags. Single-word
+    # tags keep the established spelling used by local publishing exports.
+    return '#'+(''.join(w[:1].upper()+w[1:] for w in words) if len(words)>1 else words[0])
+
+def _discovery_tags(excerpt,headline,description,settings,phrases=True):
+    words=[w for w in words_safe(excerpt) if _content_word(w) and len(w)>=4]
+    counts=Counter(words)
+    title_words=terms(headline);desc_words=terms(description)
+    ranked=sorted(counts,key=lambda w:(-(3*counts[w]+3*(w in title_words)+int(w in desc_words)),words.index(w),w))
+    tags=[];covered=set()
+    limit=3 if settings['platform_tag'] else 3
+    if phrases:
+        for phrase in _topic_phrases(excerpt,headline,description):
+            parts=set(phrase.split())
+            if covered & parts:continue
+            # Do not propose weak, isolated pairs from unrelated dialogue.
+            # Every phrase must be in the headline or at least repeated.
+            present=re.search(r'(?<!\w)'+re.escape(phrase)+r'(?!\w)',headline,re.I)
+            repeated=len(re.findall(r'(?<!\w)'+re.escape(phrase)+r'(?!\w)',excerpt,re.I))>1
+            if not (present or repeated):continue
+            tags.append(_hashtag(phrase));covered.update(parts)
+            if len(tags)>=2:break
+    for word in ranked:
+        if len(tags)>=limit:break
+        if word in covered or (phrases and counts[word]==1 and word not in title_words):
+            continue
+        tags.append(_hashtag(word));covered.add(word)
+    if settings['platform_tag']:tags.append(settings['platform_tag'])
+    return ' '.join(tags)
+
+def _post_caption(description,hashtags,disclosure,affiliate_url):
+    # Commercial disclosures must be visible before the promotional text;
+    # preserve links verbatim. Normal profile lengths leave ample room.
+    return '\n\n'.join(x for x in (tidy(disclosure),description,affiliate_url,hashtags) if x)[:4000]
 
 def _shorts_question_earned(sentence,following):
     subject=_root_words(_anchors(sentence))
@@ -165,6 +221,12 @@ def _shorts_title(excerpt,sentences,source_title,anchor,preferred,flags):
         if _YT_STORY.search(s) and not any(_YT_OUTCOME.search(x) and bool(_root_words(_anchors(s))&_root_words(_anchors(x))) for x in sentences[i+1:]):continue
         first_person=bool(re.match(r'^(?:i|we)\s',s,re.I)) and len(_anchors(' '.join(s.split()[:11])))>=2
         if DEICTIC.match(s) and not first_person:continue
+        # A nearby explicit qualification cannot be amputated from a claim.
+        # Prefer a neutral label/other complete sentence rather than a title
+        # that implies the opposite of the next statement.
+        if not s.endswith('?') and any(re.search(r'\b(?:but|however|except|not|never|only|unless|actually|instead)\b',n,re.I)
+                    and bool(_root_words(_anchors(s))&_root_words(_anchors(n))) for n in sentences[i+1:i+3]):
+            continue
         topic=terms(s)-ANCHOR_STOP
         if len(topic)<2:continue
         compact=len(s.split())
@@ -184,15 +246,13 @@ def _shorts_title(excerpt,sentences,source_title,anchor,preferred,flags):
             return _clean_title(anchor+': '+phrases[0][:1].upper()+phrases[0][1:]) or _clean_title(anchor)
         return _clean_title(anchor)
     if phrases:return _clean_title(phrases[0])
-    return _clean_title(tidy(source_title)[:96]) or 'Authorized highlight'
+    return 'Authorized highlight'
 
 def _shorts_description(title,excerpt,sentences,anchor,context,flags,limit):
     # Pick an actual contiguous passage with a clear topic and answer.
     # Never silently join non-adjacent sentences; an omitted middle clause
     # can reverse the meaning or change who a sentence references.
     prefix=''
-    if anchor and anchor.casefold() not in excerpt.casefold() and len(anchor)<limit//3:
-        prefix=anchor+' — '
     candidates=[]
     for i,first in enumerate(sentences):
         if WEAK_OPEN.match(first) or _YT_DEFER.search(first) or len(terms(first)-FILLER)<2:continue
@@ -222,93 +282,18 @@ def _shorts_description(title,excerpt,sentences,anchor,context,flags,limit):
     flags.append('Review description; no transcript')
     return tidy(context)[:limit] or tidy(title)[:limit]
 
-def _shorts_copy(excerpt,source_title,preferred,context,disclosure,affiliate_url):
+def editorial_copy(transcript,source_title,preferred='',context='',disclosure='',affiliate_url='',profile='Universal'):
+    """Use one source-grounded editorial policy for every platform."""
+    settings=profile_for(profile)
+    excerpt=tidy(transcript)
     sentences=complete_sentences(excerpt)
     anchor=_anchor(source_title,excerpt)
     flags=[]
     title=_shorts_title(excerpt,sentences,source_title,anchor,preferred,flags)
-    desc=_shorts_description(title,excerpt,sentences,anchor,context,flags,profile_for('YouTube Shorts')['description'])
-    # Shorts discovery keyword hygiene. Prefer recurring or headline-related
-    # actual words; avoid unverified trending tags or names from a source
-    # event when the clip has no matching subject.
-    generic=ANCHOR_STOP | set("during eight nine seven six ten eleven twelve hundred thousand hours hour minutes minute seconds second days years weeks months tested test last lasted first final finally again before after while through whenever remained every sometimes always usually almost exactly clearly suddenly correct entire whole another still same direct".split())
-    weighted=Counter(w for w in words_safe(excerpt) if len(w)>=4 and w not in generic and w.isalnum())
-    title_words=terms(title)
-    desc_words=terms(desc)
-    ranked=sorted(weighted,key=lambda w:(-(weighted[w]*2+3*(w in title_words)+int(w in desc_words)),w))
-    tags=['#Shorts']
-    for w in ranked:
-        if len(tags)==4:break
-        if weighted[w]>1 or w in title_words:
-            tags.append('#'+w)
-    hashtags=' '.join(tags)
-    post='\n\n'.join(x for x in (tidy(disclosure),desc,affiliate_url,hashtags) if x)
-    return dict(title=title,description=desc[:1000],hashtags=hashtags,post_caption=post[:4000],copy_flags=flags)
-
-def editorial_copy(transcript,source_title,preferred='',context='',disclosure='',affiliate_url='',profile='Universal'):
-    excerpt=tidy(transcript)
-    if profile=='YouTube Shorts':
-        return _shorts_copy(excerpt,source_title,preferred,context,disclosure,affiliate_url)
-    sentences=complete_sentences(excerpt)
-    anchor=_anchor(source_title,excerpt)
-    flags=[]
-    candidates=[s for s in sentences if _valid_sentence(s) and len(s)<=96 and not DEICTIC.match(s)]
-    if preferred and _valid_sentence(preferred) and tidy(preferred) in excerpt and len(preferred)<=96 and not DEICTIC.match(preferred):
-        candidates.insert(0,tidy(preferred))
-    # Give specific contrast, comparison or answer clauses priority without
-    # keyword stuffing. A complete factual sentence can make an honest title.
-    def title_rank(s):
-        ts=terms(s)-ANCHOR_STOP
-        return (3*len(ts)+3*bool(re.search(r'\b(?:because|instead|but|first|finally|result|difference|problem|reason|how|why)\b',s,re.I))
-                +2*bool(re.search(r'\b\d+\b',s))-max(0,len(s.split())-13))
-    title=''
-    if candidates:
-        title=_clean_title(max(candidates,key=title_rank))
-    if not title and anchor:
-        phrases=_topic_phrases(excerpt)
-        # A neutral topic label is preferable to a sentence fragment that
-        # leaves an unnamed speaker or subject dangling.
-        if phrases:
-            phrase=phrases[0]
-            if terms(phrase)-terms(anchor):title=_clean_title(anchor+': '+phrase[:1].upper()+phrase[1:])
-        if not title:title=_clean_title(anchor)
-        flags.append('Review topic title')
-    if not title:
-        phrases=_topic_phrases(excerpt)
-        if phrases:title=_clean_title(phrases[0])
-        else:title=_clean_title(tidy(source_title)[:96]) or 'Authorized highlight'
-        flags.append('Review title; weak standalone headline')
-    result=copy_for(title,excerpt,context,disclosure,affiliate_url,profile)
-    # Select short contiguous source-grounded sentences, not a verbatim
-    # dump of the opening filler. Add a neutral source-topic anchor if helpful.
-    limit=profile_for(profile)['description']
-    usable=[s for s in sentences if _valid_sentence(s)]
-    desc=''
-    if anchor and anchor.casefold() not in excerpt.casefold() and len(anchor)<limit//2:desc=anchor+' — '
-    content=''
-    for sentence in usable:
-        if len(desc)+len(content)+len(sentence)+1>limit:continue
-        content=(content+' '+sentence).strip()
-        if len(content)>=limit*.60:break
-    if content:desc+=content
-    else:desc=result['description'];flags.append('Review description; limited complete speech')
-    # Only real source words, relevant topics and established platform label.
-    # Drop concatenated adjacent words (which routinely yielded nonsensical tags).
-    weighted=Counter(w for w in words_safe(excerpt) if len(w)>=4 and w not in ANCHOR_STOP and w.isalnum())
-    title_terms=terms(title)
-    sorted_words=sorted(weighted,key=lambda w:(-(weighted[w]*2+2*(w in title_terms)),w))
-    tags=[profile_for(profile)['platform_tag']] if profile_for(profile)['platform_tag'] else []
-    if anchor:
-        token=''.join(re.findall(r'[A-Za-z0-9]+',anchor))
-        if 4<=len(token)<=24 and token.casefold() not in STOP:tags.append('#'+token)
-    for word in sorted_words:
-        if len(tags)>=4:break
-        tag='#'+word
-        if tag.casefold() not in {t.casefold() for t in tags}:tags.append(tag)
-    hashtags=' '.join(tags)
-    post='\n\n'.join(x for x in (tidy(disclosure),desc,affiliate_url,hashtags) if x)
-    return dict(title=title,description=desc[:1000],hashtags=hashtags,post_caption=post[:4000],copy_flags=flags)
-
+    desc=_shorts_description(title,excerpt,sentences,anchor,context,flags,settings['description'])
+    hashtags=_discovery_tags(excerpt,title,desc,settings)
+    return dict(title=title,description=desc[:1000],hashtags=hashtags,
+                post_caption=_post_caption(desc,hashtags,disclosure,affiliate_url),copy_flags=flags)
 
 def comedy_copy(setup,transcript,source_title,context='',disclosure='',affiliate_url='',profile='Universal'):
     """Use only the genuine premise in public copy; never reveal the punchline.
@@ -318,12 +303,23 @@ def comedy_copy(setup,transcript,source_title,context='',disclosure='',affiliate
     """
     from highlights import title_for as setup_title
     premise=tidy(setup)
+    flags=[]
     if not premise or premise.rstrip('…').casefold() not in tidy(transcript).casefold():
-        premise='Authorized highlight'
+        premise=''
+        flags.append('Review title; comedy premise unavailable')
     title=setup_title(premise) or 'Authorized highlight'
-    desc=premise[:profile_for(profile)['description']]
-    tags=[profile_for(profile)['platform_tag']] if profile_for(profile)['platform_tag'] else []
-    for w in sorted({w for w in words_safe(premise) if len(w)>=4 and w not in ANCHOR_STOP and w.isalnum()})[:2]:
-        tags.append('#'+w)
-    hashtags=' '.join(tags)
-    return {'title':title,'description':desc,'hashtags':hashtags,'post_caption':'\n\n'.join(x for x in (tidy(disclosure),desc,affiliate_url,hashtags) if x)[:4000],'copy_flags':[]}
+    if not premise:
+        title='Authorized highlight'
+    settings=profile_for(profile)
+    limit=settings['description']
+    desc=premise
+    if len(desc)>limit:
+        prefix=desc[:limit-1]
+        desc=(prefix.rsplit(' ',1)[0] or prefix).rstrip('.,:; ')+'…'
+    if not desc:
+        desc='Authorized highlight'
+    # No source-title, context-note, punchline or ending may enter comedy
+    # discovery metadata. The only non-spoken tag is the platform label.
+    hashtags=_discovery_tags(premise,title,desc,settings)
+    return {'title':title,'description':desc,'hashtags':hashtags,
+            'post_caption':_post_caption(desc,hashtags,disclosure,affiliate_url),'copy_flags':flags}

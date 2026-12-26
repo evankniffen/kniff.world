@@ -2,11 +2,12 @@ import {loginPage, dashboardPage, css} from './ui.mjs';
 import {clientScript} from './client-bundle.mjs';
 import {windowsUpdater} from './renderer-updater.mjs';
 import {youtubeLink} from './url-source.mjs';
+import {youtubeSnippet} from './youtube-metadata.mjs';
 import {checkedOn,programs,opportunities,quoteCampaign,productKit,specSamples} from './earn.mjs';
 import {commissionCents,scenario,totals,promoCopy,parseCSV} from './commerce.mjs';
 const P='/slop', DAY=86400000, CHUNK=512*1024, FILE_LIMIT=16*1024*1024, USER_LIMIT=40*1024*1024, TOTAL_LIMIT=160*1024*1024, LEASE=240000, ONLINE=100000;
 const CLIP_PROFILES=Object.freeze({'Universal':35,'TikTok':25,'Instagram Reels':28,'YouTube Shorts':60,'Facebook Reels':50,'Snapchat Spotlight':35});
-const CLIP_PROFILE_NAMES=Object.keys(CLIP_PROFILES),MODERN_CLIP_VERSION=12,EDITORIAL_CLIP_VERSION=15;
+const CLIP_PROFILE_NAMES=Object.keys(CLIP_PROFILES),MODERN_CLIP_VERSION=12,EDITORIAL_CLIP_VERSION=16;
 const enc=new TextEncoder(), dec=new TextDecoder();
 const uuid=()=>crypto.randomUUID(), clock=()=>Date.now();
 const bytes=(n=32)=>crypto.getRandomValues(new Uint8Array(n));
@@ -28,6 +29,74 @@ const get=(e,sql,...args)=>statement(e,sql,...args).first();
 const all=async(e,sql,...args)=>(await statement(e,sql,...args).all()).results;
 const write=(e,sql,...args)=>statement(e,sql,...args).run();
 const changes=r=>Number(r.meta?.changes??0);
+// Review bytes are a limited cache of generated local masters, not the
+// sole source of a video. Never use global quota pressure to evict a partner's
+// data. A valid provider receipt AND an original local export fingerprint
+// are required before a cloud copy may be archived.
+const REVIEW_STORAGE_VERSION=16, REVIEW_ARCHIVE_GRACE=60000, MAX_ASSETS=200;
+const archiveEligible=`
+ FROM assets a JOIN render_uploads ru ON ru.asset=a.id AND ru.owner=a.owner
+ JOIN records j ON j.id=ru.job AND j.owner=a.owner AND j.kind='job'
+ WHERE a.owner=? AND a.state='ready' AND a.mime LIKE 'video/%' AND a.created<=?
+ AND json_extract(j.payload,'$.status') IN ('Ready','Local ready')
+ AND length(json_extract(j.payload,'$.export_fingerprint'))=64
+ AND json_extract(j.payload,'$.export_fingerprint') NOT GLOB '*[^0-9a-f]*'
+ AND json_extract(j.payload,'$.export_folder') GLOB j.id||'/????????????????????'
+ AND substr(json_extract(j.payload,'$.export_folder'),length(j.id)+2) NOT GLOB '*[^0-9a-f]*'
+ AND json_extract(j.payload,'$.local_count')>0
+ AND json_extract(j.payload,'$.local_count')=json_array_length(j.payload,'$.media')
+ AND EXISTS(SELECT 1 FROM json_each(j.payload,'$.outputs') o WHERE o.value=a.id)
+ AND EXISTS(SELECT 1 FROM json_each(j.payload,'$.media') m WHERE json_extract(m.value,'$.asset_id')=a.id AND json_extract(m.value,'$.file')=a.name)
+ AND (
+   EXISTS(SELECT 1 FROM private_uploads p WHERE p.owner=a.owner AND p.asset=a.id AND p.state='private' AND p.updated<=? AND length(p.video_id)=11 AND p.video_id NOT GLOB '*[^A-Za-z0-9_-]*')
+   OR EXISTS(SELECT 1 FROM records p WHERE p.owner=a.owner AND p.kind='publication' AND json_extract(p.payload,'$.asset_id')=a.id
+    AND json_extract(p.payload,'$.status')='Uploaded' AND json_extract(p.payload,'$.upload_status') IN ('uploaded','processed') AND p.updated<=?
+    AND length(json_extract(p.payload,'$.video_id'))=11 AND json_extract(p.payload,'$.video_id') NOT GLOB '*[^A-Za-z0-9_-]*')
+ )
+ AND NOT EXISTS(SELECT 1 FROM private_uploads p WHERE p.owner=a.owner AND p.asset=a.id AND (p.state!='private' OR p.updated>?))
+ AND NOT EXISTS(SELECT 1 FROM records p WHERE p.owner=a.owner AND p.kind='publication' AND json_extract(p.payload,'$.asset_id')=a.id
+  AND (COALESCE(json_extract(p.payload,'$.status'),'')!='Uploaded' OR COALESCE(json_extract(p.payload,'$.upload_status'),'') NOT IN ('uploaded','processed') OR p.updated>?))
+ AND NOT EXISTS(SELECT 1 FROM records ref WHERE ref.owner=a.owner AND ref.kind!='publication'
+  AND (json_extract(ref.payload,'$.source_id')=a.id OR json_extract(ref.payload,'$.product_asset_id')=a.id
+   OR json_extract(ref.payload,'$.photo_id')=a.id OR json_extract(ref.payload,'$.asset_id')=a.id
+   OR (ref.id!=j.id AND (EXISTS(SELECT 1 FROM json_each(ref.payload,'$.outputs') o WHERE o.value=a.id)
+    OR EXISTS(SELECT 1 FROM json_each(ref.payload,'$.media') m WHERE json_extract(m.value,'$.asset_id')=a.id)))))
+`;
+const archiveArgs=(u,cutoff)=>[u.id,cutoff,cutoff,cutoff,cutoff,cutoff];
+async function storageSnapshot(e,u){
+ const r=await get(e,'SELECT COALESCE(SUM(CASE WHEN owner=? THEN size ELSE 0 END),0) AS used,COALESCE(SUM(size),0) AS total,COUNT(CASE WHEN owner=? THEN 1 END) AS slots FROM assets',u.id,u.id);
+ return {used:r.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK,available:Math.max(0,Math.min(USER_LIMIT-r.used,TOTAL_LIMIT-r.total)),assetSlots:Math.max(0,MAX_ASSETS-r.slots)};
+}
+async function archiveCandidates(e,u,cutoff){
+ return all(e,'SELECT a.id,a.size,j.id AS job_id'+archiveEligible+' ORDER BY a.created,a.id',...archiveArgs(u,cutoff))
+}
+async function storageStatus(e,u){
+ const cutoff=clock()-REVIEW_ARCHIVE_GRACE,s=await storageSnapshot(e,u),rows=await archiveCandidates(e,u,cutoff);
+ return {...s,reclaimable:rows.reduce((n,r)=>n+r.size,0),reclaimableSlots:rows.length,policy:'published-review-copies'}
+}
+async function reclaimReviewStorage(e,u,desired=0,slots=1){
+ let s=await storageSnapshot(e,u);desired=Math.min(USER_LIMIT,Math.max(0,desired));slots=Math.min(MAX_ASSETS,Math.max(0,slots));
+ if(s.available>=desired&&s.assetSlots>=slots)return s;
+ const now=clock(),cutoff=now-REVIEW_ARCHIVE_GRACE,eligible=await archiveCandidates(e,u,cutoff);
+ // Select the smallest necessary prefix. Limit a single Worker invocation
+ // to a bounded number of SQL statements; later claims may reclaim more.
+ let expected=s.available,expectedSlots=s.assetSlots,batch=[];
+ for(const r of eligible.slice(0,16)){
+  if(expected>=desired&&expectedSlots>=slots)break;
+  batch.push(statement(e,'DELETE FROM assets WHERE owner=? AND id=? AND EXISTS(SELECT 1'+archiveEligible+' AND a.id=? AND j.id=?)',u.id,r.id,...archiveArgs(u,cutoff),r.id,r.job_id));
+  // Archive metadata transactionally with the bytes. Keep the historical id
+  // used by provider receipts, so restoration cannot create duplicate posts.
+  batch.push(statement(e,`UPDATE records SET payload=json_set(payload,
+   '$.outputs',json((SELECT json_group_array(o.value) FROM json_each(payload,'$.outputs') o WHERE o.value!=?)),
+   '$.media',json((SELECT json_group_array(json(CASE WHEN json_extract(m.value,'$.asset_id')=? THEN json_set(m.value,'$.asset_id','','$.rendition','','$.archived_asset_id',?,'$.archived_at',?) ELSE m.value END)) FROM json_each(payload,'$.media') m)),
+   '$.status',CASE WHEN EXISTS(SELECT 1 FROM json_each(payload,'$.media') m WHERE COALESCE(json_extract(m.value,'$.asset_id'),'')='' AND COALESCE(json_extract(m.value,'$.archived_asset_id'),'')='') THEN 'Local ready' ELSE 'Ready' END,
+   '$.stage',CASE WHEN EXISTS(SELECT 1 FROM json_each(payload,'$.media') m WHERE COALESCE(json_extract(m.value,'$.asset_id'),'')='' AND COALESCE(json_extract(m.value,'$.archived_asset_id'),'')='') THEN 'Local copies waiting' ELSE 'Published copies archived' END
+   ),updated=? WHERE owner=? AND id=? AND kind='job' AND NOT EXISTS(SELECT 1 FROM assets WHERE owner=? AND id=?) AND EXISTS(SELECT 1 FROM json_each(payload,'$.outputs') o WHERE o.value=?)`,r.id,r.id,r.id,now,now,u.id,r.job_id,u.id,r.id,r.id));
+  expected+=r.size;expectedSlots++;
+ }
+ if(batch.length){await e.DB.batch(batch);s=await storageSnapshot(e,u)}
+ return s;
+}
 function str(x,max=300,required=false){if(typeof x!=='string'||x.length>max||(required&&!x.trim()))fail('Invalid or missing field.');return x.trim()}
 function integer(x,min,max){const n=Number(x);if(!Number.isSafeInteger(n)||n<min||n>max)fail('Invalid number.');return n}
 function url(x,required=false){const value=str(x,1800,required);if(value){let u;try{u=new URL(value)}catch{fail('Enter a valid HTTPS URL.')};if(u.protocol!=='https:'||u.username||u.password)fail('Enter a valid HTTPS URL.')}return value}
@@ -192,7 +261,7 @@ async function auth(req,e){
 function requireOwner(user){if(user.role!=='owner')fail('Not found.',404)}
 function publicAsset(a){return {id:a.id,name:a.name,mime:a.mime,size:a.size,rights:a.rights,state:a.state,created:a.created}}
 function record(r){const {agent_claim,agent_receipt,agent_finish_hash,...p}=JSON.parse(r.payload);return {id:r.id,kind:r.kind,...p,created:r.created,updated:r.updated}}
-function jobSummary(r){const j=record(r);return {id:j.id,kind:j.kind,title:j.title,format:j.format,clip_profile:j.clip_profile||'Universal',required_renderer_version:j.required_renderer_version||0,youtube_url:j.youtube_url||'',status:j.status,created:j.created,updated:j.updated,stage:j.stage||'',progress:j.progress||0,attempts:j.attempts||0,local_count:j.local_count||0,output_count:j.output_count??(j.outputs||[]).length,media_count:j.media_count??(j.media||[]).length,export_folder:j.export_folder||'',failure:(j.failure||'').slice(0,300),processing_ms:processingTiming(j.processing_ms),offer_id:j.offer_id||'',product_id:j.product_id||'',affiliate_id:j.affiliate_id||'',ugc_id:j.ugc_id||''}}
+function jobSummary(r){const j=record(r);return {id:j.id,kind:j.kind,title:j.title,format:j.format,clip_profile:j.clip_profile||'Universal',required_renderer_version:j.required_renderer_version||0,youtube_url:j.youtube_url||'',status:j.status,created:j.created,updated:j.updated,stage:j.stage||'',progress:j.progress||0,attempts:j.attempts||0,local_count:j.local_count||0,output_count:j.output_count??(j.outputs||[]).length,media_count:j.media_count??(j.media||[]).length,archived_count:j.archived_count??(j.media||[]).filter(m=>m.archived_asset_id&&!m.asset_id).length,waiting_count:j.waiting_count??(j.media||[]).filter(m=>!m.asset_id&&!m.archived_asset_id).length,export_folder:j.export_folder||'',failure:(j.failure||'').slice(0,300),processing_ms:processingTiming(j.processing_ms),offer_id:j.offer_id||'',product_id:j.product_id||'',affiliate_id:j.affiliate_id||'',ugc_id:j.ugc_id||''}}
 const defaults={enabled:false,rights:'',brief:'',clip_profile:'Universal',clip_seconds:35,max_clips:5,caption_mode:'Auto speech',crop:'Smart reframe',caption_style:'Native',selection:'Highlights',retain_audio:'Mute',export_mode:'Local only'};
 async function automation(e,u){const r=await get(e,'SELECT payload FROM automation_settings WHERE owner=?',u.id);const saved=r?JSON.parse(r.payload):{};const {url_capable,renderer_version,...preset}=saved;return {...defaults,...preset}}
 async function saveAutomation(req,e,u){
@@ -221,13 +290,13 @@ async function recoverExpired(e,u){
 }
 async function production(e,u,recover=true){
  if(recover){await recoverExpired(e,u);await retireLegacySamples(e,u)}
- const [jobs,local,device,preset]=await Promise.all([all(e,`SELECT id,kind,created,updated,json_object('title',json_extract(payload,'$.title'),'format',json_extract(payload,'$.format'),'clip_profile',json_extract(payload,'$.clip_profile'),'required_renderer_version',json_extract(payload,'$.required_renderer_version'),'youtube_url',json_extract(payload,'$.youtube_url'),'status',json_extract(payload,'$.status'),'stage',json_extract(payload,'$.stage'),'progress',json_extract(payload,'$.progress'),'attempts',json_extract(payload,'$.attempts'),'local_count',json_extract(payload,'$.local_count'),'output_count',COALESCE(json_array_length(payload,'$.outputs'),0),'media_count',COALESCE(json_array_length(payload,'$.media'),0),'export_folder',json_extract(payload,'$.export_folder'),'offer_id',json_extract(payload,'$.offer_id'),'product_id',json_extract(payload,'$.product_id'),'affiliate_id',json_extract(payload,'$.affiliate_id'),'ugc_id',json_extract(payload,'$.ugc_id'),'failure',substr(json_extract(payload,'$.failure'),1,300),'processing_ms',json_extract(payload,'$.processing_ms')) AS payload FROM records WHERE owner=? AND kind='job' ORDER BY created DESC LIMIT 1000`,u.id),all(e,'SELECT id,name,size,has_srt FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE),deviceState(e,u),automation(e,u)]);
+ const [jobs,local,device,preset]=await Promise.all([all(e,`SELECT id,kind,created,updated,json_object('title',json_extract(payload,'$.title'),'format',json_extract(payload,'$.format'),'clip_profile',json_extract(payload,'$.clip_profile'),'required_renderer_version',json_extract(payload,'$.required_renderer_version'),'youtube_url',json_extract(payload,'$.youtube_url'),'status',json_extract(payload,'$.status'),'stage',json_extract(payload,'$.stage'),'progress',json_extract(payload,'$.progress'),'attempts',json_extract(payload,'$.attempts'),'local_count',json_extract(payload,'$.local_count'),'output_count',COALESCE(json_array_length(payload,'$.outputs'),0),'media_count',COALESCE(json_array_length(payload,'$.media'),0),'archived_count',(SELECT COUNT(*) FROM json_each(records.payload,'$.media') m WHERE COALESCE(json_extract(m.value,'$.archived_asset_id'),'')!='' AND COALESCE(json_extract(m.value,'$.asset_id'),'')=''),'waiting_count',(SELECT COUNT(*) FROM json_each(records.payload,'$.media') m WHERE COALESCE(json_extract(m.value,'$.asset_id'),'')='' AND COALESCE(json_extract(m.value,'$.archived_asset_id'),'')=''),'export_folder',json_extract(payload,'$.export_folder'),'offer_id',json_extract(payload,'$.offer_id'),'product_id',json_extract(payload,'$.product_id'),'affiliate_id',json_extract(payload,'$.affiliate_id'),'ugc_id',json_extract(payload,'$.ugc_id'),'failure',substr(json_extract(payload,'$.failure'),1,300),'processing_ms',json_extract(payload,'$.processing_ms')) AS payload FROM records WHERE owner=? AND kind='job' ORDER BY created DESC LIMIT 1000`,u.id),all(e,'SELECT id,name,size,has_srt FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE),deviceState(e,u),automation(e,u)]);
  const result={job:jobs.map(jobSummary),local,device:{...device,seen:0},preset};return {...result,revision:await digest(JSON.stringify(result))};
 }
 async function workspace(e,u){
- const [p,stats,assets,links,uploads,rows,team,invites]=await Promise.all([production(e,u),get(e,'SELECT COALESCE(SUM(size),0) used FROM assets WHERE owner=?',u.id),all(e,'SELECT id,name,mime,size,rights,state,created FROM assets WHERE owner=? ORDER BY created DESC LIMIT 200',u.id),all(e,'SELECT id,provider,channel,title,updated FROM oauth_links WHERE owner=?',u.id),all(e,'SELECT channel,asset,state,video_id,updated FROM private_uploads WHERE owner=? ORDER BY updated DESC LIMIT 200',u.id),all(e,"SELECT * FROM records WHERE owner=? AND kind NOT IN ('job','publication_tracking') ORDER BY updated DESC LIMIT 1000",u.id),u.role==='owner'?all(e,"SELECT id,name,created,disabled FROM users WHERE role='member' ORDER BY created DESC LIMIT 500"):[],u.role==='owner'?all(e,'SELECT hash AS id,name,used,created,expires FROM invites ORDER BY created DESC LIMIT 100'):[]]);
+ const [p,stats,assets,links,uploads,rows,team,invites]=await Promise.all([production(e,u),storageStatus(e,u),all(e,'SELECT id,name,mime,size,rights,state,created FROM assets WHERE owner=? ORDER BY created DESC LIMIT 200',u.id),all(e,'SELECT id,provider,channel,title,updated FROM oauth_links WHERE owner=?',u.id),all(e,'SELECT channel,asset,state,video_id,updated FROM private_uploads WHERE owner=? ORDER BY updated DESC LIMIT 200',u.id),all(e,"SELECT * FROM records WHERE owner=? AND kind NOT IN ('job','publication_tracking') ORDER BY updated DESC LIMIT 1000",u.id),u.role==='owner'?all(e,"SELECT id,name,created,disabled FROM users WHERE role='member' ORDER BY created DESC LIMIT 500"):[],u.role==='owner'?all(e,'SELECT hash AS id,name,used,created,expires FROM invites ORDER BY created DESC LIMIT 100'):[]]);
  const publications=(await all(e,"SELECT * FROM records WHERE owner=? AND kind='publication' ORDER BY updated DESC LIMIT 200",u.id)).map(record);
- const out={...p,publications,me:{...u,storage:{used:stats.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK},youtube:googleReady(e),oauth_key_ready:oauthKeyReady(e)},assets:assets.map(publicAsset),links,privateUploads:uploads,members:team,invites,channel:[],campaign:[],partner:[],post:[],ledger:[],product:[],affiliate:[],ugc:[],deliverable:[]};
+ const out={...p,publications,me:{...u,storage:stats,youtube:googleReady(e),oauth_key_ready:oauthKeyReady(e)},assets:assets.map(publicAsset),links,privateUploads:uploads,members:team,invites,channel:[],campaign:[],partner:[],post:[],ledger:[],product:[],affiliate:[],ugc:[],deliverable:[]};
  for(const r of rows)if(Array.isArray(out[r.kind]))out[r.kind].push(record(r));
  out.commerce=commerceSummary(out);return out;
 }
@@ -259,16 +328,26 @@ async function jobAction(req,e,u,id,action){
  if(action==='retry-review'){
   // Upload only missing review copies from a previously verified local export.
   // A retry must not re-download, re-edit, or discard already available media.
-  if(j.local_count>0&&typeof j.export_folder==='string'&&new RegExp('^'+id+'/[a-f0-9]{20}$').test(j.export_folder)&&['Local ready','Failed','Canceled'].includes(j.status)){
+  const options=req.body?await smallJSON(req,2000):{},restoreArchives=options.restore_archived===true;
+  let archived=(j.media||[]).some(m=>!m.asset_id&&m.archived_asset_id);
+  if(j.local_count>0&&typeof j.export_folder==='string'&&new RegExp('^'+id+'/[a-f0-9]{20}$').test(j.export_folder)&&(['Local ready','Failed','Canceled'].includes(j.status)||(j.status==='Ready'&&archived&&restoreArchives))){
+   if(!restoreArchives){
+    const waiting=(j.media||[]).filter(m=>!m.asset_id&&!m.archived_asset_id).length;
+    if(waiting){
+     await reclaimReviewStorage(e,u,Math.min(USER_LIMIT,waiting*FILE_LIMIT),waiting);
+     const latest=await get(e,'SELECT payload FROM records WHERE owner=? AND id=?',u.id,id);
+     archived=(JSON.parse(latest.payload).media||[]).some(m=>!m.asset_id&&m.archived_asset_id)
+    }
+   }
    const now=clock(),r=await e.DB.batch([
-    statement(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage','Waiting to restore local review copies (renderer v10+)','$.progress',0,'$.attempts',0,'$.failure','','$.export_mode','Cloud and local','$.review_retry',json('true')),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status') IN ('Local ready','Failed','Canceled') AND json_extract(payload,'$.export_folder')=? AND COALESCE(json_extract(payload,'$.local_count'),0)>0",now,id,u.id,j.export_folder),
+    statement(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage','Waiting to restore local review copies (renderer v10+)','$.progress',0,'$.attempts',0,'$.failure','','$.export_mode','Cloud and local','$.review_retry',json('true'),'$.restore_archived',json(?),'$.storage_wait_bytes',0,'$.required_renderer_version',MAX(COALESCE(json_extract(payload,'$.required_renderer_version'),0),?)),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND kind='job' AND (json_extract(payload,'$.status') IN ('Local ready','Failed','Canceled') OR (json_extract(payload,'$.status')='Ready' AND ?=1)) AND json_extract(payload,'$.export_folder')=? AND COALESCE(json_extract(payload,'$.local_count'),0)>0",JSON.stringify(restoreArchives),archived?REVIEW_STORAGE_VERSION:10,now,id,u.id,archived&&restoreArchives?1:0,j.export_folder),
     // Only incomplete temporary cloud chunks belonging to this exact job.
     // The local export is the source of truth; complete assets never get removed.
     statement(e,"DELETE FROM assets WHERE owner=? AND state='uploading' AND id IN (SELECT asset FROM render_uploads WHERE owner=? AND job=?) AND EXISTS(SELECT 1 FROM records WHERE id=? AND owner=? AND updated=? AND json_extract(payload,'$.status')='Queued' AND json_extract(payload,'$.review_retry')=1)",u.id,u.id,id,id,u.id,now)
    ]);
    if(!changes(r[0]))fail('Job changed; refresh and try again.',409);return json({ok:true,review_only:true});
   }
-  if(!j.youtube_url)fail('Select a local export or failed URL import.',409);
+  if(!j.youtube_url||restoreArchives)fail('Select a local export or failed URL import.',409);
   const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN 'Waiting for renderer v11+ (audio compatibility)' ELSE 'Waiting for renderer' END,'$.required_renderer_version',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN MAX(11,COALESCE(json_extract(payload,'$.required_renderer_version'),0)) ELSE COALESCE(json_extract(payload,'$.required_renderer_version'),0) END,'$.progress',0,'$.attempts',0,'$.failure','','$.export_mode','Cloud and local'),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
   if(!changes(r))fail('Job cannot be retried in its current state.',409);return json({ok:true});
  }
@@ -301,7 +380,7 @@ function editorialMetadata(m){
   }q.shot_plan=plan;
  }
  if(['Best moments','More clips'].includes(m.clip_strategy))q.clip_strategy=m.clip_strategy;
- if([13,14,15].includes(m.editorial_version))q.editorial_version=m.editorial_version;
+ if([13,14,15,16].includes(m.editorial_version))q.editorial_version=m.editorial_version;
  return q
 }
 async function reviewCatalog(e,u){
@@ -309,8 +388,8 @@ async function reviewCatalog(e,u){
  const [assets,rows,legacy,reviewed,counts]=await Promise.all([
   all(e,"SELECT id,name,mime,size,rights,state,created FROM assets WHERE owner=? AND state='ready' AND mime LIKE 'video/%' ORDER BY created DESC LIMIT 200",u.id),
   all(e,"SELECT r.id AS job_id,a.id AS asset_id,m.value AS metadata FROM records r JOIN json_each(r.payload,'$.media') m JOIN assets a ON a.id=json_extract(m.value,'$.asset_id') AND a.owner=r.owner WHERE r.owner=? AND r.kind='job' AND a.state='ready' AND a.mime LIKE 'video/%' ORDER BY r.updated DESC",u.id),
-  all(e,"SELECT p.asset AS asset_id,p.channel,CASE WHEN p.state='private' THEN 'Uploaded' WHEN p.state='sending' THEN 'Sending' ELSE 'Needs check' END AS status,p.video_id FROM private_uploads p JOIN assets a ON a.id=p.asset AND a.owner=p.owner WHERE p.owner=?",u.id),
-  all(e,"SELECT json_extract(r.payload,'$.asset_id') AS asset_id,json_extract(r.payload,'$.channel') AS channel,json_extract(r.payload,'$.status') AS status,json_extract(r.payload,'$.video_id') AS video_id FROM records r JOIN assets a ON a.id=json_extract(r.payload,'$.asset_id') AND a.owner=r.owner WHERE r.owner=? AND r.kind='publication'",u.id),
+  all(e,"SELECT p.asset AS asset_id,p.channel,CASE WHEN p.state='private' THEN 'Uploaded' WHEN p.state='sending' THEN 'Sending' ELSE 'Needs check' END AS status,p.video_id,EXISTS(SELECT 1 FROM records j JOIN json_each(j.payload,'$.media') m WHERE j.owner=p.owner AND j.kind='job' AND json_extract(m.value,'$.archived_asset_id')=p.asset AND COALESCE(json_extract(m.value,'$.asset_id'),'')='') AS archived FROM private_uploads p WHERE p.owner=?",u.id),
+  all(e,"SELECT json_extract(r.payload,'$.asset_id') AS asset_id,json_extract(r.payload,'$.channel') AS channel,json_extract(r.payload,'$.status') AS status,json_extract(r.payload,'$.video_id') AS video_id,EXISTS(SELECT 1 FROM records j JOIN json_each(j.payload,'$.media') m WHERE j.owner=r.owner AND j.kind='job' AND json_extract(m.value,'$.archived_asset_id')=json_extract(r.payload,'$.asset_id') AND COALESCE(json_extract(m.value,'$.asset_id'),'')='') AS archived FROM records r WHERE r.owner=? AND r.kind='publication'",u.id),
   get(e,"SELECT (SELECT COUNT(*) FROM private_uploads WHERE owner=? AND updated>?)+(SELECT COUNT(*) FROM records WHERE owner=? AND kind='publication' AND created>?) AS used",u.id,since,u.id,since)
  ]);
  const metadata=new Map();
@@ -593,8 +672,9 @@ async function uploadRoute(req,e,u,args){
     return json({id:nid,chunkSize:CHUNK,state:previous.state,present})
    }
   }
+  await reclaimReviewStorage(e,u,size,1);
   const r=await write(e,"INSERT INTO assets SELECT ?,?,?,?,?,?,'uploading',? WHERE (SELECT COALESCE(SUM(size),0) FROM assets WHERE owner=?) + ?<=? AND (SELECT COALESCE(SUM(size),0) FROM assets)+?<=? AND (SELECT COUNT(*) FROM assets WHERE owner=?)<200",nid,u.id,name,mime,size,rights,now,u.id,size,USER_LIMIT,size,TOTAL_LIMIT,u.id);
-  if(!changes(r))fail('Free storage quota reached. Delete old media.',409);
+  if(!changes(r))fail('Free review storage is full of protected media. Use the local inbox for originals; published review copies will be reclaimed automatically when eligible.',409);
   return json({id:nid,chunkSize:CHUNK,state:'uploading',present:[]},201)
  }
  if(!id)fail('Not found.',404);const a=await ownedAsset(e,u,id);
@@ -603,8 +683,9 @@ async function uploadRoute(req,e,u,args){
   // racing an active job and keep completed job metadata internally consistent.
   const now=clock();
   const active="SELECT 1 FROM records r WHERE r.owner=? AND r.kind='job' AND json_extract(r.payload,'$.status') IN ('Queued','Rendering') AND (json_extract(r.payload,'$.source_id')=? OR json_extract(r.payload,'$.product_asset_id')=? OR EXISTS(SELECT 1 FROM json_each(r.payload,'$.outputs') o WHERE o.value=?) OR EXISTS(SELECT 1 FROM render_uploads ru WHERE ru.job=r.id AND ru.asset=?))";
+  const pending="SELECT 1 FROM private_uploads WHERE owner=? AND asset=? AND state!='private' UNION ALL SELECT 1 FROM records WHERE owner=? AND kind='publication' AND json_extract(payload,'$.asset_id')=? AND json_extract(payload,'$.status')!='Uploaded'";
   const changed=await e.DB.batch([
-   statement(e,"DELETE FROM assets WHERE id=? AND owner=? AND NOT EXISTS("+active+")",id,u.id,u.id,id,id,id,id),
+   statement(e,"DELETE FROM assets WHERE id=? AND owner=? AND NOT EXISTS("+active+") AND NOT EXISTS("+pending+")",id,u.id,u.id,id,id,id,id,u.id,id,u.id,id),
    statement(e,`UPDATE records SET payload=json_set(payload,
     '$.outputs',json((SELECT json_group_array(o.value) FROM json_each(payload,'$.outputs') o WHERE o.value!=?)),
     '$.media',json((SELECT json_group_array(json(CASE WHEN json_extract(m.value,'$.asset_id')=? THEN json_set(m.value,'$.asset_id','','$.rendition','') ELSE m.value END)) FROM json_each(payload,'$.media') m)),
@@ -612,7 +693,7 @@ async function uploadRoute(req,e,u,args){
     '$.stage','Cloud copy removed','$.failure',CASE WHEN COALESCE(json_extract(payload,'$.local_count'),0)>0 THEN 'Cloud copy removed to free storage. Local export retained; restore review copies when needed.' ELSE 'Cloud media was removed.' END),updated=?
     WHERE owner=? AND kind='job' AND NOT EXISTS(SELECT 1 FROM assets WHERE id=? AND owner=?) AND EXISTS(SELECT 1 FROM json_each(payload,'$.outputs') o WHERE o.value=?)`,id,id,id,now,u.id,id,u.id,id)
   ]);
-  if(!changes(changed[0]))fail('Media is in use by a queued or rendering job. Cancel or wait for it first.',409);
+  if(!changes(changed[0]))fail('Media is in use by a queued or rendering job or an unfinished publication. Wait or resolve the publication first.',409);
   return json({ok:true});
  }
  if(op==='chunk'&&req.method==='PUT'){
@@ -700,6 +781,10 @@ async function publishPrivate(req,e,user,id){
  const x=await smallJSON(req),title=str(x.title,100,true),description=str(x.description||'',4000),a=await ownedAsset(e,user,str(x.asset_id,64,true));
  if(a.state!=='ready'||!a.mime.startsWith('video/'))fail('Select an uploaded video.');
  if(x.confirm!==true||typeof x.made_for_kids!=='boolean')fail('Explicit upload and audience confirmation required.');
+ const snippet=youtubeSnippet(title,description);
+ // Legacy private publishing has no paid-placement field. Commercial
+ // review assets must use the explicit reviewed-publish route instead.
+ if(await get(e,"SELECT 1 AS found FROM records r JOIN json_each(r.payload,'$.media') m WHERE r.owner=? AND r.kind='job' AND json_extract(m.value,'$.asset_id')=? AND COALESCE(json_extract(m.value,'$.disclosure'),'')!='' LIMIT 1",user.id,a.id))fail('Commercial clips must use Review & publish with the required disclosure and paid-promotion setting.');
  const reviewed=await get(e,"SELECT id FROM records WHERE owner=? AND kind='publication' AND json_extract(payload,'$.channel')=? AND json_extract(payload,'$.asset_id')=?",user.id,link.channel,a.id);
  if(reviewed)fail('This video/account has an existing reviewed submission. Check publishing history.',409);
  const prior=await get(e,'SELECT * FROM private_uploads WHERE owner=? AND channel=? AND asset=?',user.id,link.channel,a.id);
@@ -707,13 +792,13 @@ async function publishPrivate(req,e,user,id){
  if(prior)fail('An earlier upload may have reached YouTube. Check Studio; automatic retry is blocked.',409);
  const secret=await unseal(e,link),t=await googleToken(e,{refresh_token:secret.refresh_token,grant_type:'refresh_token'});
  // Upload using the documented multipart/related form. Private by design; failure never records a public post.
- const meta=JSON.stringify({snippet:{title,description,categoryId:'22'},status:{privacyStatus:'private',selfDeclaredMadeForKids:x.made_for_kids===true}});
+ const meta=JSON.stringify({snippet,status:{privacyStatus:'private',selfDeclaredMadeForKids:x.made_for_kids===true}});
  const boundary='slop_'+token(),parts=[enc.encode('--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+meta+'\r\n--'+boundary+'\r\nContent-Type: '+a.mime+'\r\n\r\n')];
  for(let n=0;n<Math.ceil(a.size/CHUNK);n++){const c=await get(e,'SELECT data FROM chunks WHERE asset=? AND num=?',a.id,n);if(!c)fail('Incomplete media.',409);parts.push(new Uint8Array(c.data))}
  parts.push(enc.encode('\r\n--'+boundary+'--\r\n'));
  // Reserve the exact asset/channel pair before contacting the provider. Local 10/day guard,
  // in addition to provider quota; no account cycling, blind retries or public posting.
- const reserved=await write(e,"INSERT INTO private_uploads SELECT ?,?,?,'sending',NULL,? WHERE ((SELECT COUNT(*) FROM private_uploads WHERE owner=? AND updated>?)+(SELECT COUNT(*) FROM records WHERE owner=? AND kind='publication' AND created>?))<10 AND NOT EXISTS(SELECT 1 FROM records WHERE owner=? AND kind='publication' AND json_extract(payload,'$.channel')=? AND json_extract(payload,'$.asset_id')=?) ON CONFLICT(owner,channel,asset) DO NOTHING",user.id,link.channel,a.id,clock(),user.id,clock()-DAY,user.id,clock()-DAY,user.id,link.channel,a.id);
+ const reserved=await write(e,"INSERT INTO private_uploads SELECT ?,?,?,'sending',NULL,? WHERE ((SELECT COUNT(*) FROM private_uploads WHERE owner=? AND updated>?)+(SELECT COUNT(*) FROM records WHERE owner=? AND kind='publication' AND created>?))<10 AND NOT EXISTS(SELECT 1 FROM records WHERE owner=? AND kind='publication' AND json_extract(payload,'$.channel')=? AND json_extract(payload,'$.asset_id')=?) AND EXISTS(SELECT 1 FROM assets WHERE id=? AND owner=? AND state='ready') ON CONFLICT(owner,channel,asset) DO NOTHING",user.id,link.channel,a.id,clock(),user.id,clock()-DAY,user.id,clock()-DAY,user.id,link.channel,a.id,a.id,user.id);
  if(!changes(reserved))fail('Already attempted or workspace daily private-upload limit reached.',409);
  try{
   const res=await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=multipart&part=snippet,status&notifySubscribers=false',{method:'POST',headers:{authorization:'Bearer '+t.access_token,'content-type':'multipart/related; boundary='+boundary},body:new Blob(parts)});
@@ -734,6 +819,7 @@ async function publishReviewed(req,e,user,id){
  const x=await smallJSON(req,10000),asset=await ownedAsset(e,user,str(x.asset_id,64,true)),title=str(x.title,100,true),description=str(x.description||'',4000);
  if(asset.state!=='ready'||!asset.mime.startsWith('video/'))fail('Select a ready review video.');
  if(x.confirm!==true||typeof x.made_for_kids!=='boolean'||typeof x.paid_promotion!=='boolean'||!['public','unlisted','private'].includes(x.privacy))fail('Review the clip, select visibility, audience and promotion status.');
+ const snippet=youtubeSnippet(title,description);
  const disclosures=(await all(e,"SELECT DISTINCT json_extract(m.value,'$.disclosure') AS disclosure FROM records r JOIN json_each(r.payload,'$.media') m WHERE r.owner=? AND r.kind='job' AND json_extract(m.value,'$.asset_id')=? AND COALESCE(json_extract(m.value,'$.disclosure'),'')!=''",user.id,asset.id)).map(r=>r.disclosure);
  if(disclosures.length&&(!x.paid_promotion||disclosures.some(d=>!description.toLowerCase().includes(d.toLowerCase()))))fail('Keep the required commercial disclosure in the description and confirm paid promotion.');
  const key=await digest(user.id+':reviewed-publish:'+link.channel+':'+asset.id);
@@ -745,12 +831,12 @@ async function publishReviewed(req,e,user,id){
  const legacy=await get(e,'SELECT * FROM private_uploads WHERE owner=? AND channel=? AND asset=?',user.id,link.channel,asset.id);
  if(legacy)fail('This video already has an earlier upload attempt. Check YouTube Studio.',409);
  const credential=await unseal(e,link),t=await googleToken(e,{refresh_token:credential.refresh_token,grant_type:'refresh_token'});
- const boundary='slop_'+token(),meta=JSON.stringify({snippet:{title,description,categoryId:'22'},status:{privacyStatus:x.privacy,selfDeclaredMadeForKids:x.made_for_kids},paidProductPlacementDetails:{hasPaidProductPlacement:x.paid_promotion}});
+ const boundary='slop_'+token(),meta=JSON.stringify({snippet,status:{privacyStatus:x.privacy,selfDeclaredMadeForKids:x.made_for_kids},paidProductPlacementDetails:{hasPaidProductPlacement:x.paid_promotion}});
  const parts=[enc.encode('--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+meta+'\r\n--'+boundary+'\r\nContent-Type: '+asset.mime+'\r\n\r\n')];
  for(let n=0;n<Math.ceil(asset.size/CHUNK);n++){const c=await get(e,'SELECT data FROM chunks WHERE asset=? AND num=?',asset.id,n);if(!c)fail('Review video incomplete.',409);parts.push(new Uint8Array(c.data))}
  parts.push(enc.encode('\r\n--'+boundary+'--\r\n'));
  const now=clock(),data={title,description,asset_id:asset.id,channel:link.channel,account:link.title,provider:'youtube',status:'Sending',requested_privacy:x.privacy,privacy:'',upload_status:'',video_id:'',url:'',made_for_kids:x.made_for_kids,paid_promotion:x.paid_promotion};
- const reserve=await write(e,`INSERT INTO records SELECT ?,?,'publication',?,?,? WHERE (SELECT COUNT(*) FROM records WHERE owner=?)<1000 AND ((SELECT COUNT(*) FROM private_uploads WHERE owner=? AND updated>?)+(SELECT COUNT(*) FROM records WHERE owner=? AND kind='publication' AND created>?))<10 AND NOT EXISTS(SELECT 1 FROM private_uploads WHERE owner=? AND channel=? AND asset=?) ON CONFLICT(id) DO NOTHING`,key,user.id,JSON.stringify(data),now,now,user.id,user.id,now-DAY,user.id,now-DAY,user.id,link.channel,asset.id);
+ const reserve=await write(e,`INSERT INTO records SELECT ?,?,'publication',?,?,? WHERE (SELECT COUNT(*) FROM records WHERE owner=?)<1000 AND ((SELECT COUNT(*) FROM private_uploads WHERE owner=? AND updated>?)+(SELECT COUNT(*) FROM records WHERE owner=? AND kind='publication' AND created>?))<10 AND NOT EXISTS(SELECT 1 FROM private_uploads WHERE owner=? AND channel=? AND asset=?) AND EXISTS(SELECT 1 FROM assets WHERE id=? AND owner=? AND state='ready') ON CONFLICT(id) DO NOTHING`,key,user.id,JSON.stringify(data),now,now,user.id,user.id,now-DAY,user.id,now-DAY,user.id,link.channel,asset.id,asset.id,user.id);
  if(!changes(reserve))fail('Duplicate submission or 10/day workspace review limit reached.',409);
  try{
   const res=await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=multipart&part=snippet,status,paidProductPlacementDetails&notifySubscribers=false',{method:'POST',headers:{authorization:'Bearer '+t.access_token,'content-type':'multipart/related; boundary='+boundary},body:new Blob(parts)});
@@ -864,11 +950,12 @@ async function reserveRenderAsset(req,e,u){
   const present=existing.state==='ready'?[]:(await all(e,'SELECT num FROM chunks WHERE asset=? ORDER BY num',id)).map(x=>x.num);
   return json({id,chunkSize:CHUNK,state:existing.state,present})
  }
+ await reclaimReviewStorage(e,u,size,1);
  const result=await e.DB.batch([
   statement(e,"INSERT INTO assets SELECT ?,?,?,?,?,?,'uploading',? WHERE (SELECT COALESCE(SUM(size),0) FROM assets WHERE owner=?) + ?<=? AND (SELECT COALESCE(SUM(size),0) FROM assets)+?<=? AND (SELECT COUNT(*) FROM assets WHERE owner=?)<200",id,u.id,name,mime,size,rights,clock(),u.id,size,USER_LIMIT,size,TOTAL_LIMIT,u.id),
   statement(e,'INSERT INTO render_uploads SELECT id,?,?,? FROM assets WHERE id=? AND owner=?',job,u.id,fingerprint,id,u.id)
  ]);
- if(!changes(result[0]))fail('Free storage quota reached; local export retained.',409);
+ if(!changes(result[0]))fail('Free review storage is full of protected or currently publishing media; local master retained for later review.',409);
  return json({id,chunkSize:CHUNK,state:'uploading',present:[]},201)
 }
 async function rendererAgent(req,e,path){
@@ -906,6 +993,11 @@ async function rendererAgent(req,e,path){
   return json({ok:true,automation:allow?await automation(e,u):{enabled:false}})
  }
  if(parts[0]==='reserve'&&req.method==='POST')return reserveRenderAsset(req,e,u);
+ if(parts[0]==='storage'&&req.method==='POST'){
+  const x=await smallJSON(req,4000);await activeClaim(e,u,x.job_id,x.claim);
+  const s=await reclaimReviewStorage(e,u,integer(x.bytes??0,0,USER_LIMIT),integer(x.slots??1,0,25));
+  return json({...s,policy:'published-review-copies'});
+ }
  if(parts[0]==='next'&&req.method==='POST'){
   const x=await smallJSON(req,4000),claim=x.claim||token();if(!/^[a-f0-9]{64}$/.test(claim))fail('Invalid claim.');
   const hash=await digest(claim);
@@ -913,6 +1005,27 @@ async function rendererAgent(req,e,path){
   let job=await get(e,"SELECT r.* FROM records r JOIN agent_claims a ON a.job=r.id WHERE a.owner=? AND a.hash=? AND a.created>? AND json_extract(r.payload,'$.status')='Rendering'",u.id,hash,clock()-LEASE);
   if(!job){
    job=await get(e,"SELECT * FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND COALESCE(json_extract(payload,'$.required_renderer_version'),0)<=? AND ((json_extract(payload,'$.review_retry')=1 AND ?=1) OR (COALESCE(json_extract(payload,'$.review_retry'),0)=0 AND (COALESCE(json_extract(payload,'$.youtube_url'),'')='' OR ?=1) AND (COALESCE(json_extract(payload,'$.local_source_id'),'')='' OR EXISTS(SELECT 1 FROM local_sources WHERE owner=? AND id=json_extract(records.payload,'$.local_source_id') AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)))))) ORDER BY created LIMIT 1",u.id,Number.isInteger(x.renderer_version)&&x.renderer_version>=0?x.renderer_version:0,Number.isInteger(x.renderer_version)&&x.renderer_version>=10?1:0,x.accept_url===true&&u.role==='owner'&&Number.isInteger(x.renderer_version)&&x.renderer_version>=8?1:0,u.id,clock()-300000,clock()-ONLINE);
+   if(!job&&Number.isInteger(x.renderer_version)&&x.renderer_version>=REVIEW_STORAGE_VERSION){
+    const waitBytes="COALESCE(json_extract(payload,'$.storage_wait_bytes'),CASE WHEN instr(lower(COALESCE(json_extract(payload,'$.failure'),'')),'storage could not fit')>0 OR instr(lower(COALESCE(json_extract(payload,'$.failure'),'')),'storage quota reached')>0 THEN 786432 ELSE 0 END)";
+    const waitingRows=await all(e,`SELECT *,${waitBytes} AS minimum FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Local ready'
+     AND ${waitBytes}>0 AND json_extract(payload,'$.export_mode')='Cloud and local'
+     AND length(json_extract(payload,'$.export_fingerprint'))=64 AND json_extract(payload,'$.local_count')=json_array_length(payload,'$.media')
+     AND updated<=? AND COALESCE(json_extract(payload,'$.required_renderer_version'),0)<=? AND EXISTS(SELECT 1 FROM json_each(payload,'$.media') m WHERE COALESCE(json_extract(m.value,'$.asset_id'),'')='' AND COALESCE(json_extract(m.value,'$.archived_asset_id'),'')='') ORDER BY created LIMIT 10`,u.id,clock()-REVIEW_ARCHIVE_GRACE,x.renderer_version);
+    if(waitingRows.length){
+     const capacity=await storageStatus(e,u);
+     const waiting=waitingRows.find(r=>r.minimum<=capacity.available+capacity.reclaimable&&capacity.assetSlots+capacity.reclaimableSlots>0);
+     if(waiting){
+      const prior=JSON.parse(waiting.payload),minimum=waiting.minimum,pending=(prior.media||[]).filter(m=>!m.asset_id&&!m.archived_asset_id).length;
+      // Same-job completed posts may occupy all capacity. Reclaim before
+      // changing its status to Rendering (when all its media are pinned).
+      const usable=await reclaimReviewStorage(e,u,Math.min(USER_LIMIT,Math.max(minimum,pending*FILE_LIMIT)),Math.max(1,pending));
+      const current=await get(e,'SELECT updated FROM records WHERE id=? AND owner=?',waiting.id,u.id);
+      if(usable.available<minimum||!usable.assetSlots||!current)return json({job:null});
+      const r=await write(e,`UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage','Automatic review sync','$.progress',0,'$.attempts',0,'$.review_retry',json('true'),'$.restore_archived',json('false'),'$.storage_wait_bytes',0,'$.required_renderer_version',MAX(COALESCE(json_extract(payload,'$.required_renderer_version'),0),?)),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE owner=? AND id=? AND updated=? AND json_extract(payload,'$.status')='Local ready' AND ${waitBytes}>0`,REVIEW_STORAGE_VERSION,clock(),u.id,waiting.id,current.updated);
+      if(changes(r))job=await get(e,'SELECT * FROM records WHERE owner=? AND id=?',u.id,waiting.id);
+     }
+    }
+   }
    if(!job)return json({job:null});
    const r=await e.DB.batch([
     statement(e,"UPDATE records SET payload=json_set(payload,'$.status','Rendering','$.stage','Preparing','$.progress',0,'$.attempts',COALESCE(json_extract(payload,'$.attempts'),0)+1,'$.agent_claim',?),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND NOT EXISTS(SELECT 1 FROM agent_claims WHERE owner=? AND created>?)",hash,clock(),job.id,u.id,u.id,clock()-LEASE),
@@ -923,13 +1036,13 @@ async function rendererAgent(req,e,path){
   }
   const j=record(job),a=j.source_id?await get(e,"SELECT * FROM assets WHERE id=? AND owner=? AND state='ready'",j.source_id,u.id):null;
   const photo=j.product_asset_id?await get(e,"SELECT * FROM assets WHERE id=? AND owner=? AND state='ready' AND mime LIKE 'image/%'",j.product_asset_id,u.id):null;
-  const storage=await get(e,'SELECT COALESCE(SUM(CASE WHEN owner=? THEN size ELSE 0 END),0) AS used,COALESCE(SUM(size),0) AS total FROM assets',u.id);
+  const storage=await storageSnapshot(e,u);
   let review_ready=[];
   if(j.review_retry===true){
    review_ready=(await all(e,"SELECT a.id FROM assets a JOIN json_each(?) o ON o.value=a.id WHERE a.owner=? AND a.state='ready'",JSON.stringify(j.outputs||[]),u.id)).map(r=>r.id);
    const allowed=new Set(review_ready);j.outputs=review_ready;j.media=(j.media||[]).map(m=>({...m,asset_id:allowed.has(m.asset_id)?m.asset_id:''}));
   }
-  return json({job:j,claim,review_ready,source:a?publicAsset(a):null,photo:photo?publicAsset(photo):null,storage:{available:Math.max(0,Math.min(USER_LIMIT-storage.used,TOTAL_LIMIT-storage.total)),fileLimit:FILE_LIMIT}})
+  return json({job:j,claim,review_ready,source:a?publicAsset(a):null,photo:photo?publicAsset(photo):null,storage:{...storage,policy:'published-review-copies'}})
  }
  if(parts[0]==='finish'&&req.method==='POST'){
   const x=await smallJSON(req,125000),id=str(x.job_id,64,true),claim=str(x.claim,64,true);let status=x.status;
@@ -942,7 +1055,7 @@ async function rendererAgent(req,e,path){
 
   let outputs=Array.isArray(x.outputs)?x.outputs:[];if(outputs.length>25||new Set(outputs).size!==outputs.length)fail('Too many outputs.');
   for(const a of outputs)if(typeof a!=='string'||!await get(e,"SELECT id FROM assets WHERE owner=? AND id=? AND state='ready'",u.id,a))fail('Output media not found.');
-  if(status==='Ready'&&!outputs.length)fail('Ready requires uploaded outputs.');
+  if(status==='Ready'&&!outputs.length&&current.review_retry!==true)fail('Ready requires uploaded outputs.');
   let local_count=integer(x.local_count??0,0,25),export_folder=str(x.export_folder||'',110);
   if(status==='Local ready'&&(!local_count||!new RegExp('^'+id+'/[a-f0-9]{20}$').test(export_folder)))fail('Local export metadata required.');
   if(export_folder&&!new RegExp('^'+id+'/[a-f0-9]{20}$').test(export_folder))fail('Invalid export folder.');
@@ -964,13 +1077,25 @@ async function rendererAgent(req,e,path){
    }else{
     if(local_count!==current.local_count||export_folder!==current.export_folder||!export_fingerprint||(current.export_fingerprint&&export_fingerprint!==current.export_fingerprint))fail('Restored export does not match the original manifest.',409);
     if(priorReady.some(a=>!outputs.includes(a)))fail('Existing review copies must be retained.',409);
-    if(status==='Ready'&&outputs.length!==local_count)fail('Some review copies are still unavailable.',409);
+    const previous=current.media||[];
+    if(previous.length!==metadata.length||previous.length!==local_count||metadata.some((m,i)=>m.file!==previous[i].file))fail('Restored review inventory differs from the original.',409);
+    // Local review restoration changes availability, never editorial metadata.
+    metadata=metadata.map((m,i)=>{
+     const old=previous[i];
+     if(old.asset_id&&priorSet.has(old.asset_id)&&m.asset_id!==old.asset_id)fail('Existing review identity changed.',409);
+     if(old.archived_asset_id&&m.asset_id&&m.asset_id!==old.archived_asset_id)fail('Restored archive identity changed.',409);
+     return {...old,asset_id:m.asset_id,rendition:m.asset_id?m.rendition:''};
+    });
+    if(status==='Ready'&&metadata.some(m=>!m.asset_id&&!m.archived_asset_id))fail('Some review copies are still unavailable.',409);
    }
   }
+  const storageWait=local_count>0&&export_fingerprint&&current.export_mode==='Cloud and local'&&status==='Local ready'&&x.status!=='Failed'&&metadata.some(m=>!m.asset_id&&!m.archived_asset_id)&&Number.isSafeInteger(x.storage_wait_bytes)&&x.storage_wait_bytes>0&&x.storage_wait_bytes<=FILE_LIMIT?x.storage_wait_bytes:0;
   const timing=processingTiming(current.review_retry===true?current.processing_ms:x.processing_ms);
   const sourceTitle=current.youtube_url&&status!=='Failed'&&x.source_title?str(x.source_title,160):current.title;
-  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.title',?,'$.status',?,'$.outputs',json(?),'$.failure',?,'$.local_count',?,'$.export_folder',?,'$.export_fingerprint',?,'$.media',json(?),'$.agent_receipt',?,'$.agent_finish_hash',?,'$.stage',?,'$.progress',?,'$.processing_ms',json(?)), '$.agent_claim','$.review_retry'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status')='Rendering' AND json_extract(payload,'$.agent_claim')=?",sourceTitle,status,JSON.stringify(outputs),str(x.failure||'',1000),local_count,export_folder,export_fingerprint,JSON.stringify(metadata),hash,finishHash,status,status==='Failed'?0:100,JSON.stringify(timing),clock(),id,u.id,hash);
-  if(!changes(r))fail('Job was changed; output not assigned.',409);await write(e,'DELETE FROM agent_claims WHERE job=? AND owner=?',id,u.id);return json({ok:true})
+  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.title',?,'$.status',?,'$.outputs',json(?),'$.failure',?,'$.local_count',?,'$.export_folder',?,'$.export_fingerprint',?,'$.media',json(?),'$.agent_receipt',?,'$.agent_finish_hash',?,'$.stage',?,'$.progress',?,'$.processing_ms',json(?),'$.storage_wait_bytes',?), '$.agent_claim','$.review_retry','$.restore_archived'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status')='Rendering' AND json_extract(payload,'$.agent_claim')=?",sourceTitle,status,JSON.stringify(outputs),str(x.failure||'',1000),local_count,export_folder,export_fingerprint,JSON.stringify(metadata),hash,finishHash,status==='Ready'&&!outputs.length?'Published copies archived':status,status==='Failed'?0:100,JSON.stringify(timing),storageWait,clock(),id,u.id,hash);
+  if(!changes(r))fail('Job was changed; output not assigned.',409);
+  if(export_fingerprint&&local_count&&x.status!=='Failed')await write(e,`DELETE FROM assets WHERE owner=? AND state='uploading' AND id IN (SELECT asset FROM render_uploads WHERE job=? AND owner=?) AND EXISTS(SELECT 1 FROM records WHERE owner=? AND id=? AND json_extract(payload,'$.agent_receipt')=? AND json_extract(payload,'$.status') IN ('Ready','Local ready'))`,u.id,id,u.id,u.id,id,hash);
+  await write(e,'DELETE FROM agent_claims WHERE job=? AND owner=? AND hash=?',id,u.id,hash);return json({ok:true})
  }
  if(parts[0]==='assets'&&parts[1]){
   if(req.method==='GET'&&parts[2]==='file')return uploadRoute(req,e,u,parts.slice(1));
@@ -1005,8 +1130,8 @@ async function api(req,e,u,path){
  }
  if(parts[0]==='me'&&req.method==='GET'){
   e=await googleEnvironment(e);
-  const stats=await get(e,'SELECT COALESCE(SUM(size),0) used FROM assets WHERE owner=?',u.id);
-  return json({...u,storage:{used:stats.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK},youtube:googleReady(e),oauth_key_ready:oauthKeyReady(e)})
+  const stats=await storageStatus(e,u);
+  return json({...u,storage:stats,youtube:googleReady(e),oauth_key_ready:oauthKeyReady(e)})
  }
  if(parts[0]==='local-sources'&&req.method==='GET')return json(await all(e,'SELECT id,name,size,has_srt,seen FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE));
  if(parts[0]==='real-video'&&req.method==='POST')return realVideo(req,e,u);
@@ -1023,7 +1148,7 @@ async function api(req,e,u,path){
   if(parts[1]&&['PUT','POST'].includes(req.method)&&await get(e,'SELECT asset FROM render_uploads WHERE asset=? AND owner=?',parts[1],u.id))fail('This upload is managed by the renderer.',409);
   return uploadRoute(req,e,u,parts.slice(1))
  }
- if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_15.cmd"'});
+ if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_16.cmd"'});
  if(parts[0]==='renderer'){
   if(req.method==='GET')return json(await deviceState(e,u));
   if(req.method==='DELETE'){await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,'DELETE FROM renderer_state WHERE owner=?',u.id),statement(e,'UPDATE agent_claims SET created=0 WHERE owner=?',u.id)]);return json({ok:true})}

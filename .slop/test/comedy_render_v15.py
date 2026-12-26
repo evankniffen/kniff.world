@@ -9,7 +9,7 @@ with tempfile.TemporaryDirectory() as d:
     job={'title':'Original fixture','format':'clip','source':'fixture.mp4','caption_mode':'Provided SRT','captions_srt':'fixture.srt','rights':{'basis':'owned','commercial_use':True,'evidence':'Self-authored text, synthetic test video'},'monetization':'none','clip_profile':'YouTube Shorts','clip_strategy':'Best moments','clip_seconds':14,'max_clips':5,'crop':'Fit with blur','caption_style':'Native','retain_audio':False}
     jid=slop.do_render(job,root,root/'exports');folder=root/'exports'/jid
     m=json.loads((folder/'render_manifest.json').read_text())['video_outputs']
-    assert len(m)==1 and m[0]['editorial_version']==15 and 'comedy' in m[0]['signals'],m
+    assert len(m)==1 and m[0]['editorial_version']==16 and 'comedy' in m[0]['signals'],m
     clip=m[0];assert clip['source_start']<=.1 and clip['source_end']>=9.2 and clip['source_end']<=11.1+.001,clip
     assert 'calendar' in clip['title'] and 'day off' not in clip['post_caption'] and clip['hook']=='',clip
     video=folder/clip['file'];meta=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=width,height','-of','json',str(video)]));assert meta['streams'][0]=={'width':1080,'height':1920}

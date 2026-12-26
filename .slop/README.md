@@ -226,11 +226,46 @@ Posts and YouTube Studio. Receipts report last provider-confirmed visibility,
 upload state and video ID, not a guarantee of public availability or monetization.
 The renderer preserves originals; no paid service is used by these changes.
 
-### Windows renderer update (V15)
+### V16: continuous link-to-review workflow
+
+Production now opens with a one-step, owner-only YouTube link intake for
+authorized footage. It uses Best moments, YouTube Shorts, adaptive framing and
+automatic speech captions, with advanced settings still available. The focused
+job automatically updates, and opens its specific review queue. You still
+approve each clip and its reviewed copy, choose destination and visibility,
+and confirm the intended audience. Publishing history retains the provider
+receipt; actual public delivery remains subject to YouTube.
+
+Cloud storage is a bounded review cache (40 MiB per workspace, 16 MiB per
+file, 160 MiB shared and asset-count limits). The renderer keeps full local
+masters and verifies the original manifest on review restoration. Under
+pressure, only eligible generated temporary copies with a successful provider
+receipt, valid manifest provenance and no outstanding attempt or record
+reference can be automatically archived. Sources, manual uploads, unposted
+drafts and uncertain submissions are never automatically removed. Waiting
+review copies can sync automatically when the renderer is idle and there is
+safe capacity. An archived copy can also be explicitly restored; its original
+asset identity and the prior publishing history are retained. Full or
+unavailable storage can still mean local-only results until space opens.
+The policy depends on retaining the original local exports and keeping the
+renderer running; it is not unlimited cloud storage.
+
+Caption rendering avoids simultaneous bottom caption blocks and preserves
+spoken timing. Titles, descriptions and a small number of search-relevant
+hashtags come from the selected transcript rather than unrelated trends;
+comedy metadata preserves the premise without disclosing the payoff.
+Reviewed hashtags also supply bounded structured YouTube tags. Commercial
+disclosures are preserved and the reviewed publish path requires paid-
+promotion confirmation for commercially tagged clips. The local SRT is
+retained, but is not automatically uploaded as a separate YouTube caption
+track. No guaranteed views, earnings, or ranking is implied. The existing
+daily publication and workspace record limits remain in place.
+
+### Windows renderer update (V16)
 
 On Production or Renderer settings, select **Download Windows update**. Close
 the existing renderer window before double-clicking the downloaded
-`SLOP_Update_15.cmd`. The self-contained patch includes the reviewed
+`SLOP_Update_16.cmd`. The self-contained patch includes the reviewed
 Python files and Windows launcher, checks their SHA-256 hashes, verifies Python syntax, acquires the
 existing export-folder lock, backs up prior files, and rolls back if replacing
 a file fails. The standard Downloads extraction path is detected; a folder
@@ -240,7 +275,7 @@ Windows registry PATH and known WinGet FFmpeg package locations, verifies both
 FFmpeg and ffprobe, and offers an interactive WinGet install only if necessary.
 It never modifies system PATH. The launcher starts again and
 prompts for the existing renderer key. There is no remote command-execution
-or remote installation channel. The dashboard identifies version 15 by heartbeat. V15 editorial jobs are not
+or remote installation channel. The dashboard identifies version 16 by heartbeat. V16 editorial jobs are not
 claimed by older renderers; legacy jobs keep their existing version requirements.
 
 The owner can now import Google OAuth Web application client credentials

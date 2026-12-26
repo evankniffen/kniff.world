@@ -306,7 +306,7 @@ def ass_file(p,cues,start,length,style,hook,disclosure,profile='Universal',revea
     caption_width=settings['width'] if native else 23
     # Account for 6% active-word emphasis and outlined glyphs. The 830px
     # between margins must still fit the widest expected Arial/fallback text.
-    if shorts:caption_width=min(caption_width,(830-18)/(float(size)*.63*1.06))
+    if native:caption_width=min(caption_width,(830-18)/(float(size)*.63*1.06))
     accent=settings['accent'] if native else '&H0000E8FF&'
     # Keep titles inside the conservative safe zone, including paid disclosure.
     hook_margin=350 if disclosure else 295
@@ -325,15 +325,15 @@ Style: Disclosure,Arial,34,&H00FFFFFF,&H00FFFFFF,&H00000000,&H60000000,-1,0,0,0,
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     lines=[];caption_events=[];end=start+length
-    measure=_glyph_width if shorts else len
-    wrap=_shorts_wrap if shorts else lambda txt,w:textwrap.wrap(txt,width=w,break_long_words=True,break_on_hyphens=False)
+    measure=_glyph_width if native else len
+    wrap=_shorts_wrap if native else lambda txt,w:textwrap.wrap(txt,width=w,break_long_words=True,break_on_hyphens=False)
     def emit(a,b,sty,txt):
         if not txt:return
         # Frame-accurate centisecond quantization, shared by overlap checks.
         # Clamp bad source cues to the clip bounds before output.
         a=round(max(0.,min(length,a))*100)/100;b=round(max(0.,min(length,b))*100)/100
         if b<=a:return
-        if shorts and sty=='Caption':
+        if sty=='Caption':
             caption_events.append((a,b,txt));return
         lines.append(f'Dialogue: 0,{ass_time(a)},{ass_time(b)},{sty},,0,0,0,,{txt}')
     def line(a,b,sty,txt,width):
@@ -400,25 +400,23 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 else:out.append(word)
                 width+=measure(word)
             emit(aa-start,bb-start,'Caption',''.join(out))
-    if shorts:
+    if native:
         for group in _shorts_word_groups(span_groups,start,end,settings['group']):
             colored_group(group)
-    for group in (() if shorts else span_groups):
+    for group in (() if native else span_groups):
         if group and group[0][0]<end and max(s[1] for s in group)>start:
-            if native:
-                for i in range(0,len(group),settings['group']):colored_group(group[i:i+settings['group']])
-            else:colored_group(group)
+            colored_group(group)
     for a,b,t in cues:
         if (a,b) in word_cues:continue
         if a<end and b>start:blocks(a,b,t)
-    if shorts:
-        # Overlapping ASR or external caption timings must not render two
-        # bottom caption cards on top of each other. Earlier card ends when
-        # the next actual card begins; exact transcript remains in the SRT.
-        ordered=sorted(caption_events,key=lambda e:(e[0],e[1]))
-        for i,(a,b,txt) in enumerate(ordered):
-            if i+1<len(ordered):b=min(b,ordered[i+1][0])
-            if b>a:lines.append(f'Dialogue: 0,{ass_time(a)},{ass_time(b)},Caption,,0,0,0,,{txt}')
+    # Overlapping ASR or external caption timings must not render two
+    # bottom caption cards on top of each other, regardless of profile or
+    # style. Earlier card ends when the next actual card begins. The complete
+    # transcript and original timings remain available in the SRT.
+    ordered=sorted(caption_events,key=lambda e:(e[0],e[1]))
+    for i,(a,b,txt) in enumerate(ordered):
+        if i+1<len(ordered):b=min(b,ordered[i+1][0])
+        if b>a:lines.append(f'Dialogue: 0,{ass_time(a)},{ass_time(b)},Caption,,0,0,0,,{txt}')
     if hook:line(0,min(length,settings['hook'] if native else 3),'Hook',hook,23 if shorts else 27)
     if disclosure:line(0,length,'Disclosure',disclosure,39 if shorts else 45)
     p.write_text(header+'\n'.join(lines)+'\n',encoding='utf-8')

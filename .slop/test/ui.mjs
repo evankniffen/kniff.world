@@ -24,7 +24,8 @@ const trackFixture={receipts:[
  {key:'reviewed:fixture1',title:'<script>Receipt',account:'Channel A',channel:'channel-a',status:'Uploaded',receipt_at:Date.now(),receipt_timestamp:'Submitted',requested_privacy:'public',receipt_privacy:'private',connected:true,video_id:'abcdefghijk',url:'https://www.youtube.com/watch?v=abcdefghijk',studio_url:'https://studio.youtube.com/video/abcdefghijk/edit',observation:null},
  {key:'reviewed:fixture2',title:'Uncertain attempt',account:'Channel B',channel:'channel-b',status:'Needs check',receipt_at:Date.now(),receipt_timestamp:'Submitted',connected:true,video_id:'',observation:null}
 ],next_refresh_at:0,truncated:false};
-let trackerRefreshes=0;
+let trackerRefreshes=0,productionResponse=null,queueRequests=[],restoreRequests=[];
+const quickId='quick-queued-job';
 globalThis.fetch=async(url,opts={})=>{calls.push(url);if(url.endsWith('/workspace'))return Response.json(fixture);
  if(url.endsWith('/earn'))return Response.json({checked_on:checkedOn,programs,opportunities,kit:{name:productKit.name,tagline:productKit.tagline,price_suggestion:productKit.priceSuggestion},saved:[]});
  if(url.endsWith('/review-catalog'))return Response.json(catalog);
@@ -37,6 +38,7 @@ globalThis.fetch=async(url,opts={})=>{calls.push(url);if(url.endsWith('/workspac
  if(url.endsWith('/reviewed-publish')){
   const account=url.split('/').at(-2),body=JSON.parse(opts.body),channel=fixture.links.find(x=>x.id===account).channel;
   published.push({account,...body});
+  if(body.title==='Rejected text')return Response.json({error:'Metadata rejected before upload.'},{status:400});
   if(account==='account-a'&&body.asset_id==='clip-b'){
    catalog.submissions.push({asset_id:body.asset_id,channel,status:'Needs check',video_id:''});catalog.remaining--;
    return Response.json({error:'Provider response uncertain.'},{status:502});
@@ -44,12 +46,21 @@ globalThis.fetch=async(url,opts={})=>{calls.push(url);if(url.endsWith('/workspac
   const publication={title:body.title,asset_id:body.asset_id,channel,status:'Uploaded',video_id:'testreceipt',privacy:'private',requested_privacy:body.privacy,account,upload_status:'uploaded'};
   catalog.submissions.push(publication);catalog.remaining--;return Response.json({publication,existing:false});
  }
- if(url.includes('/production?rev='))return Response.json({unchanged:true,revision:'rev1'});
+ if(url.endsWith('/url-clips')){
+  const body=JSON.parse(opts.body);queueRequests.push(body);
+  if(body.url.includes('invalid'))return Response.json({error:'Use an individual YouTube video.'},{status:400});
+  const item={id:quickId,title:'Quick source',format:'clip',youtube_url:body.url,status:'Queued',stage:'Waiting for renderer',progress:0,created:3,updated:3,output_count:0,media_count:0};
+  fixture.job=[item,...fixture.job.filter(j=>j.id!==quickId)];return Response.json({item,created:true})
+ }
+ if(url.endsWith('/jobs/'+quickId+'/retry-review')){
+  restoreRequests.push(JSON.parse(opts.body));return Response.json({ok:true})
+ }
+ if(url.includes('/production?rev='))return Response.json(productionResponse||{unchanged:true,revision:'rev1'});
  if(url.includes('/records/job/'))return Response.json({id:'b'.repeat(64),title:'Rendered',export_folder:'safe/path',media:[]});
  throw Error('Unexpected request: '+url)};
 try{
  runInThisContext(process.env.SLOP_UI_SOURCE==='1'?source:clientScript);await new Promise(setImmediate);
- assert.match(el.innerHTML,/Renderer online/);assert.match(el.innerHTML,/Encoding clip 1\/2/);assert.match(el.innerHTML,/51%/);assert.match(el.innerHTML,/&lt;script&gt;footage/);assert.doesNotMatch(el.innerHTML,/<script>footage/);
+ assert.match(el.innerHTML,/Renderer online/);assert.doesNotMatch(el.innerHTML,/data-form="quick-url"/);assert.match(el.innerHTML,/SLOP_Update_16.cmd/);assert.match(el.innerHTML,/Encoding clip 1\/2/);assert.match(el.innerHTML,/51%/);assert.match(el.innerHTML,/&lt;script&gt;footage/);assert.doesNotMatch(el.innerHTML,/<script>footage/);
  const click=async(action,id,kind)=>handlers.click({target:{closest:()=>({dataset:{action,id,kind},disabled:false})}});
  await click('url-clips');assert.match(mc.innerHTML,/Clip a YouTube link/);assert.match(mc.innerHTML,/name="url"/);assert.match(mc.innerHTML,/Generate clips/);assert.match(mc.innerHTML,/name="clip_profile"/);assert.match(mc.innerHTML,/name="clip_strategy"/);assert.match(mc.innerHTML,/Best moments/);assert.match(mc.innerHTML,/Adaptive scene/);assert.match(mc.innerHTML,/Snapchat Spotlight/);const length={value:35},hint={textContent:''},style={value:'Bold'};handlers.change({target:{name:'clip_profile',value:'TikTok',closest:()=>({querySelector:k=>({'[name=clip_seconds]':length,'[data-profile-help]':hint,'[name=caption_style]':style}[k])})}});assert.equal(length.value,25);assert.equal(style.value,'Native');assert.match(hint.textContent,/Creator Rewards/);modal.close();
  await click('recut','b'.repeat(64));assert.match(mc.innerHTML,/Re-cut source/);assert.match(mc.innerHTML,/Generate new edit/);modal.close();
@@ -76,7 +87,7 @@ try{
  const asset=(id,name)=>({id,name,mime:'video/mp4',size:1000000,state:'ready'});
  catalog.items=[
   {asset:asset('clip-a','a.mp4'),metadata:{title:'Clip <A>',post_caption:'Actual caption #fixture',duration:23,score:82,rendition:'Cloud review copy'},generated:true,job_id:'job-a'},
-  {asset:asset('clip-b','b.mp4'),metadata:{title:'Clip B',caption:'Original description',hashtags:'#fixture'},generated:true,job_id:'job-a'},
+  {asset:asset('clip-b','b.mp4'),metadata:{title:'Clip B',description:'Original description',caption:'Raw transcript should not overwrite description',hashtags:'#fixture'},generated:true,job_id:'job-a'},
   {asset:asset('clip-c','c.mp4'),metadata:{title:'Clip C',post_caption:'Third description',disclosure:'Sponsored content'},generated:true,job_id:'job-b'},
   {asset:asset('raw','raw source.mp4'),metadata:null,generated:false,job_id:''}
  ];
@@ -100,7 +111,7 @@ try{
  await click('review-toggle-media');assert.doesNotMatch(mc.innerHTML,/raw source.mp4/);
  handlers.input({target:{name:'review_title',value:'Edited A'}});
  await click('review-approve-next');
- assert.match(mc.innerHTML,/Clip 2 of 3/);assert.match(mc.innerHTML,/Original description\s+#fixture/);
+ assert.match(mc.innerHTML,/Clip 2 of 3/);assert.match(mc.innerHTML,/Original description\s+#fixture/);assert.doesNotMatch(mc.innerHTML,/Raw transcript should not overwrite description/);
  handlers.input({target:{name:'review_description',value:'Edited caption B #authorized'}});
  await click('review-approve-next');assert.match(mc.innerHTML,/Clip 3 of 3/);assert.match(mc.innerHTML,/Sponsored content\s+Third description/);assert.match(mc.innerHTML,/name="review_paid" checked/);
  await click('review-open','clip-b');assert.match(mc.innerHTML,/Edited caption B #authorized/);
@@ -147,5 +158,61 @@ try{
  handlers.change({target:{id:'tracker-filter',value:'Needs check'}});
  assert.match(el.innerHTML,/Uncertain attempt/);assert.doesNotMatch(el.innerHTML,/12,345/);
  assert.equal(trackerRefreshes,1);
- console.log('UI SMOKE PASS: production, automation, commerce, review navigation, draft editing, exact destination plan, quota, uncertain batch hold, explicit resume and provider receipts.');
+ // Owner-only focused link → auto-updating job → review → receipts.
+ // The next URL draft is not replaced during background polling or table
+ // filters. Previously published, archived copies remain distinct from
+ // pending/unposted copies; restoration requires an explicit user action.
+ fixture.me.role='owner';fixture.device.renderer_version=16;await click('go','job');await click('refresh');
+ assert.match(el.innerHTML,/data-form="quick-url"/);assert.match(el.innerHTML,/Generate clips/);
+ assert.match(el.innerHTML,/no unauthorized music/);assert.doesNotMatch(el.innerHTML,/V16 update required/);
+ const quickSubmit=async(url)=>{
+  const original=globalThis.FormData;globalThis.FormData=class{get(key){return key==='url'?url:null}};
+  const button={disabled:false},error={textContent:''};
+  const f={dataset:{form:'quick-url'},querySelector:s=>s==='button[type=submit]'?button:error};
+  try{await handlers.submit({target:f,preventDefault(){}})}finally{globalThis.FormData=original}
+  return error.textContent
+ };
+ assert.match(await quickSubmit('https://youtube.com/invalid'),/Use an individual YouTube video/);
+ handlers.change({target:{id:'job-filter',value:'Queued'}});
+ assert.match(el.innerHTML,/Use an individual YouTube video/);
+ assert.equal(await quickSubmit('https://www.youtube.com/watch?v=abcdefghijk'),'');
+ assert.deepEqual(queueRequests.at(-1),{url:'https://www.youtube.com/watch?v=abcdefghijk',settings:{clip_profile:'YouTube Shorts',clip_strategy:'Best moments',clip_seconds:60,max_clips:5,crop:'Adaptive scene',caption_style:'Native',retain_audio:'Retain authorized audio',export_mode:'Cloud and local'}});
+ assert.match(el.innerHTML,/Quick source/);assert.match(el.innerHTML,/Creating clips|Waiting for renderer/);
+ assert.match(el.innerHTML,/id="quick-url"[^>]+value=""/);
+ const next='https://youtu.be/lmnopqrstuv';handlers.input({target:{id:'quick-url',value:next}});
+ handlers.change({target:{id:'job-filter',value:'Rendering'}});assert.ok(el.innerHTML.includes(next));
+ const ready={...fixture.job[0],status:'Ready',output_count:1,local_count:1,media_count:1};
+ fixture.job=[ready,...fixture.job.slice(1)];fixture.revision='rev2';
+ productionResponse={job:fixture.job,device:fixture.device,preset:fixture.preset,local:fixture.local,revision:'rev2'};
+ elements['flow-status']={innerHTML:''};handlers.visibilitychange();await new Promise(setImmediate);
+ assert.match(elements['flow-status'].innerHTML,/1 clip ready for review/);
+ assert.match(elements['flow-status'].innerHTML,/data-action="review-publish" data-id="quick-queued-job"/);
+ assert.ok(el.innerHTML.includes(next));assert.equal(published.length,3,'Generating and polling cannot publish');
+ catalog.items.push({asset:asset('clip-new','quick.mp4'),metadata:{title:'New clip',post_caption:'New #caption',editorial_version:16,score:95,boundary_confidence:95},job_id:quickId,generated:true});
+ catalog.remaining=2;await click('review-publish',quickId);
+ assert.match(mc.innerHTML,/New clip/);assert.doesNotMatch(mc.innerHTML,/Clip &lt;A&gt;/);
+ assert.match(mc.innerHTML,/review-submit[^>]+disabled/);
+ handlers.input({target:{name:'review_title',value:'Bad <title>'}});await click('review-approve-next');
+ assert.match(notice.textContent,/single-line YouTube title/);assert.equal(published.length,3);
+ handlers.input({target:{name:'review_title',value:'Rejected text'}});
+ handlers.input({target:{name:'review_description',value:'😀'.repeat(1800)}});
+ await click('review-approve-next');assert.match(notice.textContent,/5,000 UTF-8 bytes/);
+ handlers.input({target:{name:'review_description',value:'Correct caption #Comedy'}});
+ await click('review-approve-next');handlers.change({target:{name:'review_account',value:'account-a',checked:true}});
+ handlers.change({target:{name:'review_privacy',value:'public'}});handlers.change({target:{name:'review_audience',value:'no'}});
+ handlers.change({target:{name:'review_confirm',checked:true}});
+ assert.equal(await testSubmit(),'');assert.match(mc.innerHTML,/Correct and reapprove this clip/);
+ assert.doesNotMatch(mc.innerHTML,/Needs check/);assert.match(mc.innerHTML,/value="Rejected text"/);
+ handlers.input({target:{name:'review_title',value:'Corrected text'}});await click('review-approve-next');
+ handlers.change({target:{name:'review_confirm',checked:true}});assert.equal(await testSubmit(),'');
+ assert.match(mc.innerHTML,/confirmed upload receipt/);assert.equal(published.at(-1).title,'Corrected text');modal.close();
+ fixture.job=[{...ready,output_count:0,archived_count:1,waiting_count:0,export_folder:'saved/master'},...fixture.job.slice(1)];
+ fixture.me.storage={...fixture.me.storage,available:100,reclaimable:3000000,policy:'published-review-copies'};
+ await click('refresh');assert.match(el.innerHTML,/Previously uploaded clips/);assert.match(el.innerHTML,/receipts remain/);
+ handlers.change({target:{id:'job-filter',value:'Ready'}});assert.match(el.innerHTML,/data-action="restore-archived"/);
+ const originalConfirm=globalThis.confirm;globalThis.confirm=()=>false;
+ await click('restore-archived',quickId);assert.equal(restoreRequests.length,0);
+ globalThis.confirm=()=>true;await click('restore-archived',quickId);globalThis.confirm=originalConfirm;
+ assert.deepEqual(restoreRequests,[{restore_archived:true}]);
+ console.log('UI SMOKE PASS: production, automation, commerce, review navigation, draft editing, exact destination plan, quota, uncertain batch hold, explicit resume, provider receipts, focused owner link creation, ready transition and archive restoration.');
 }finally{globalThis.setTimeout=savedTimeout}

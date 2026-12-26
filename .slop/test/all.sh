@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-node --test test/security.mjs test/commerce.mjs test/earn.mjs
+node --test test/security.mjs test/commerce.mjs test/earn.mjs test/youtube_metadata.mjs test/storage_lifecycle.mjs test/storage_race.mjs
 node test/ui.mjs
 python test/renderer_recovery.py
 python test/highlights.py
@@ -9,6 +9,7 @@ python test/narrative.py
 python test/editorial.py
 python test/retention_v14.py
 python test/comedy_v15.py
+python test/discovery_v16.py
 python test/comedy_render_v15.py
 python test/source_cache.py
 python test/transcript_store.py

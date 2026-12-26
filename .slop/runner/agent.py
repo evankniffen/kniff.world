@@ -4,7 +4,7 @@ import argparse, getpass, json, os, pathlib, re, tempfile, time, urllib.request,
 from slop import do_render, load
 from source_cache import SessionSourceCache
 from transcript_store import TranscriptStore
-RENDERER_VERSION=15
+RENDERER_VERSION=16
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 class APIError(RuntimeError):
@@ -324,20 +324,41 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
             warning=''
             # A cloud review copy is the same edited content, encoded compactly
             # if necessary. The full 1080×1920 master remains in exports.
-            cloud_free=int(payload.get('storage',{}).get('available',40*1024*1024))
-            cloud_limit=int(payload.get('storage',{}).get('fileLimit',16*1024*1024))
+            storage=payload.get('storage',{})
+            cloud_limit=int(storage.get('fileLimit',16*1024*1024))
             import review_copy
-            requested_targets=[p for i,p in enumerate(targets) if not review_retry or not prior_media[i].get('asset_id')]
-            budgets=review_copy.plan_budgets(requested_targets,metadata,cloud_free,cloud_limit) if j.get('export_mode')!='Local only' else {}
-            omitted_storage=0
+            sync_archived=j.get('restore_archived') is True
+            def wants_copy(i):
+                return not review_retry or (not prior_media[i].get('asset_id') and (sync_archived or not prior_media[i].get('archived_asset_id')))
+            requested_targets=[p for i,p in enumerate(targets) if wants_copy(i)]
+            requirements={p.name:review_copy.budget_requirements(p,metadata.get(p.name,{}),cloud_limit) for p in requested_targets}
+            if requested_targets and j.get('export_mode')!='Local only' and storage.get('policy')=='published-review-copies':
+                check('Checking review storage',84)
+                desired=min(40*1024*1024,sum(r[1] for r in requirements.values() if r))
+                try:
+                    # Budget immediately before encoding/upload, not at claim
+                    # when another account may still be publishing a batch.
+                    storage=api.request('storage','POST',{'job_id':jid,'claim':claim,'bytes':desired,'slots':min(25,sum(r is not None for r in requirements.values()))},retry=True)
+                except APIError as e:
+                    if e.status in (404,409) and 'lease' in str(e).lower():raise LeaseEnded(str(e))
+                    # The reservation endpoint remains the authoritative quota
+                    # gate. Network failure never discards a local master.
+                    print('Review storage refresh unavailable:',str(e)[:140],flush=True)
+                except Exception as e:print('Review storage refresh unavailable:',str(e)[:140],flush=True)
+            cloud_free=int(storage.get('available',40*1024*1024))
+            slots=int(storage.get('assetSlots',200))
+            budgets=review_copy.plan_budgets(requested_targets,metadata,cloud_free,cloud_limit,slots) if j.get('export_mode')!='Local only' else {}
+            omitted_storage=0;wait_requirements=[];quota_blocked=False
             for i,path in enumerate(targets):
                 check('Saving output '+str(i+1)+'/'+str(count),85+int(12*i/max(1,count)))
                 previous=prior_media[i] if review_retry else None
                 aid=previous['asset_id'] or None if previous else None
                 rendition=previous.get('rendition','') if aid and previous else ''
-                if not aid and j.get('export_mode')!='Local only' and path.name not in budgets:
+                if wants_copy(i) and j.get('export_mode')!='Local only' and path.name not in budgets:
                     omitted_storage+=1
-                if not aid and j.get('export_mode')!='Local only' and not warning and path.name in budgets:
+                    if requirements.get(path.name) and (not previous or not previous.get('archived_asset_id')):
+                        wait_requirements.append(requirements[path.name][0])
+                if wants_copy(i) and j.get('export_mode')!='Local only' and not warning and path.name in budgets:
                     try:
                         upload_path=verified_review_source(path,base,manifest,check) if review_retry else path
                         if path.suffix.lower() in ('.mp4','.webm'):
@@ -349,7 +370,10 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
                     except Exception as e:
                         if isinstance(e,APIError) and e.status in (404,409) and 'lease' in str(e).lower():raise LeaseEnded(str(e))
                         if not exports:raise
-                        warning='Cloud upload stopped: '+str(e)[:400]+'. All rendered files are retained locally.'
+                        quota_blocked=isinstance(e,APIError) and e.status==409 and ('storage' in str(e).lower() or 'quota' in str(e).lower())
+                        warning='Cloud upload paused: '+str(e)[:400]+'. All full-quality rendered files are retained locally.'
+                if quota_blocked and not aid and wants_copy(i) and requirements.get(path.name) and (not previous or not previous.get('archived_asset_id')):
+                    wait_requirements.append(requirements[path.name][0])
                 if aid:uploaded.append(aid)
                 if previous:
                     media.append({**previous,'asset_id':aid or '', 'rendition':rendition if aid else ''})
@@ -358,11 +382,16 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
                 media.append({'asset_id':aid or '', 'title':info.get('title',path.stem)[:160],
                     'caption':info.get('caption',j.get('brief',''))[:4000],'disclosure':j.get('disclosure',''),'duration':info.get('duration',0),
                     'score':info.get('score'),'reason':info.get('reason','')[:240],'framing':info.get('framing','')[:120], 'description':info.get('description','')[:1000], 'hashtags':info.get('hashtags','')[:300], 'post_caption':info.get('post_caption','')[:4000], 'file':path.name[:100], 'rendition':rendition if aid else '', 'clip_profile':info.get('clip_profile',j.get('clip_profile','Universal'))[:40], 'hook':str(info.get('hook',''))[:130], 'edit_notes':str(info.get('edit_notes',''))[:400], **{k:info[k] for k in ('source_start','source_end','boundary_confidence','quality_flags','signals','shot_plan','clip_strategy','editorial_version') if k in info}})
-            if omitted_storage and not warning:warning=f'Private storage could not fit {omitted_storage} output(s). Higher-priority candidates synced where space allowed; all rendered files are retained locally.'
-            state='Ready' if count and count==len(uploaded) else 'Local ready' if count and exports else 'Failed'
+            if omitted_storage and not warning:warning=f'{omitted_storage} review copy/copies waiting for space. Full-quality masters stay local. Published cloud copies are reclaimed automatically; pending drafts sync when safe space becomes available.'
+            unresolved=[m for m in media if not m.get('asset_id') and not m.get('archived_asset_id')]
+            state='Ready' if count and not unresolved else 'Local ready' if count and exports else 'Failed'
+            # Only storage pressure with a viable local copy is automatically
+            # retried. Corruption, failed encoding, and network errors require
+            # manual attention; they must not cause an infinite render loop.
+            storage_wait=min(wait_requirements) if wait_requirements and (not warning or quota_blocked or warning.startswith(''+str(omitted_storage)+' review copy')) and state=='Local ready' and exports else 0
             processing['review_upload']=ms(review_started);processing['total']=ms(job_started)
             check('Finalizing',99);finishing=True
-            api.request('finish','POST',{'job_id':jid,'claim':claim,'status':state,'outputs':uploaded,'local_count':count if exports else 0,'export_folder':relative,'media':media,'failure':warning,'source_title':job['title'] if j.get('youtube_url') else '', 'export_fingerprint':fingerprint if exports else '',**({'processing_ms':processing} if not review_retry else {})},retry=True)
+            api.request('finish','POST',{'job_id':jid,'claim':claim,'status':state,'outputs':uploaded,'local_count':count if exports else 0,'export_folder':relative,'media':media,'failure':warning,'source_title':job['title'] if j.get('youtube_url') else '', 'export_fingerprint':fingerprint if exports else '', 'storage_wait_bytes':storage_wait,**({'processing_ms':processing} if not review_retry else {})},retry=True)
         print('Completed job:',jid,state,'local folder:',relative,flush=True)
     except LeaseEnded as e:print('Stopped:',jid,str(e),flush=True)
     except Exception as e:

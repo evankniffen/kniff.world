@@ -64,31 +64,42 @@ def make(path,folder,budget,checkpoint=lambda:None):
     return target,f'{video["width"]}×{height} compact copy'
 
 
-def plan_budgets(paths,metadata,available,file_limit):
+def budget_requirements(path,info,file_limit):
+    """Return (minimum, desired) usable review bytes, or no viable cloud copy."""
+    size=path.stat().st_size
+    limit=max(0,min(int(file_limit),MAX_COPY))
+    desired=min(size,limit)
+    video=path.suffix.lower() in ('.mp4','.webm')
+    if desired<=0 or (not video and size>limit):return None
+    duration=info.get('duration',0)
+    try:duration=float(duration)
+    except (ValueError,TypeError):duration=0
+    minimum=min(desired,max(MIN_COPY,math.ceil(duration*55000))) if video and math.isfinite(duration) and duration>0 else (min(desired,MIN_COPY) if video else desired)
+    if video and minimum<MIN_COPY and desired<size:return None
+    return minimum,desired
+
+
+def plan_budgets(paths,metadata,available,file_limit,slots=200):
     """Fit as many good review candidates as storage permits, then distribute
     spare bytes fairly. Small original files consume only their actual size.
     Never return a budget larger than a source or exceed available storage.
     This is a storage policy, not a predicted audience-performance score.
     """
-    available=max(0,int(available));file_limit=max(0,min(int(file_limit),MAX_COPY));plans={};items=[]
+    available=max(0,int(available));slots=max(0,int(slots));plans={};items=[]
     for i,p in enumerate(paths):
-        size=p.stat().st_size;info=metadata.get(p.name,{})
-        duration=info.get('duration',0)
-        try:duration=float(duration)
-        except (ValueError,TypeError):duration=0
+        info=metadata.get(p.name,{})
+        requirement=budget_requirements(p,info,file_limit)
+        if requirement is None:continue
+        minimum,desired=requirement
         score=info.get('score')
         score=score if isinstance(score,(int,float)) and math.isfinite(score) else -1
         flagged=bool(info.get('quality_flags'))
-        video=p.suffix.lower() in ('.mp4','.webm')
-        desired=min(size,file_limit)
-        if not video and size>file_limit:continue
-        minimum=min(desired,max(MIN_COPY,math.ceil(duration*55000))) if video and math.isfinite(duration) and duration>0 else (min(desired,MIN_COPY) if video else desired)
-        if desired<=0 or (video and minimum<MIN_COPY and desired<size):continue
         items.append((flagged,-score,i,p.name,minimum,desired))
     # Prefer clean high-scoring candidates if space cannot fit all; preserve
     # ordering of the actual output/manifest independently of upload priority.
     chosen=[]
     for _,_,_,name,minimum,desired in sorted(items):
+        if len(chosen)>=slots:break
         if minimum<=available:
             plans[name]=minimum;chosen.append((name,desired));available-=minimum
     # Bounded water filling. Reallocate space unused by short/small originals.
