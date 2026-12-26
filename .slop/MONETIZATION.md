@@ -9,3 +9,9 @@ The catalog was checked 2026-12-26. Direct official campaign links, platform-spe
 Other socials are export-only without official account authorization and platform publishing approvals. Original spec graphic videos demonstrate formats, not real product-use experience or client work; genuine varied footage may still be necessary for UGC portfolio approval. The digital-product draft is not published or priced in a store. Seller enrollment, payouts, client contracts, affiliate approvals and actual social account authorization are not replaced by local records. No new renderer build is necessary.
 
 Run node --test test/earn.mjs and node test/ui.mjs for focused checks; bash test/all.sh for the existing full suite.
+
+## Real-video workspace update
+
+The main navigation now exposes Create, Publish, Earn, and Media; account and business record admin is grouped under Manage. Earn is divided into four short lanes with application links. All original campaign records remain private and unmodified. Record approval requires actual enrollment, source rights and brief evidence. A single Create real video form supports an authorized YouTube link (owner), existing local/remote video, or direct MP4/WebM upload. Affiliate and UGC production uses one source-based vertical video, not graphic slides. All commercial attribution and disclosure are validated on the worker. Rendering is still local; no additional third-party service, spending, synthetic testimonial or automatically published content.
+
+The retired /earn/samples endpoint rejects new graphic-only portfolio jobs. /earn/retire-samples cancels only still-queued, owner-specific deterministic legacy spec promo records, without deleting files or interrupting an active render. Existing completed records remain intact. No enrollment is inferred from link clicks or research records. Source footage and claims must be authentic and authorized.

@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import worker from '../worker.mjs';
 import {env} from './local.mjs';
@@ -46,11 +47,29 @@ test('Earn snapshots, safe idempotent owner-specific seed, kit, commercial-job a
  r=await call(e,a,'records/campaign/'+c.id,{...data,status:'Active',rights:'Verified test-only campaign permission and original text'},'PUT');assert.equal(r.status,200);
  r=await call(e,a,'records/job',p);assert.equal(r.status,201,await r.clone().text());const j=await r.json();assert.equal(j.campaign_id,c.id);assert.equal(j.offer_id,c.id);assert.equal(j.disclosure,'Ad • Paid clipping campaign.');
  r=await call(e,a,'records/post',{title:'Test post draft',job_id:j.id,status:'Draft'});assert.equal(r.status,201,await r.clone().text());assert.equal((await r.json()).campaign_id,c.id);
- r=await call(e,a,'earn/samples',{});assert.equal(r.status,201,await r.clone().text());assert.equal((await r.json()).created,3);
- r=await call(e,a,'earn/samples',{});assert.equal((await r.json()).created,0);
- w=await(await call(e,a,'workspace')).json();assert.equal(w.job.length,4);assert.equal(w.ledger.length,0);
- const samples=w.job.filter(j=>j.title.startsWith('Portfolio sample'));assert.equal(samples.length,3);
- for(const sample of samples){const full=await(await call(e,a,'records/job/'+sample.id)).json();assert.equal(full.export_mode,'Local only');assert.equal(full.monetization,'none');assert.equal(full.format,'promo');assert.match(full.slides,/SPEC SAMPLE/)}
+ // Old samples cannot be queued anymore; migrate only deterministic queued legacy jobs.
+ r=await call(e,a,'earn/samples',{});assert.equal(r.status,410);
+ const seedId=i=>createHash('sha256').update('owner:earn-v1:spec-'+i).digest('hex');
+ const put=e.sql.prepare("INSERT INTO records(id,owner,kind,payload,created,updated) VALUES(?,'owner','job',?,?,?)");
+ for(const i of [0,1])put.run(seedId(i),JSON.stringify({...p,title:'Portfolio sample — Legacy',status:i?'Rendering':'Queued',format:'promo'}),Date.now(),Date.now());
+ r=await call(e,a,'earn/retire-samples',{});assert.equal((await r.json()).canceled,1);
+ r=await call(e,a,'earn/retire-samples',{});assert.equal((await r.json()).canceled,0);
+ assert.equal((await(await call(e,a,'records/job/'+seedId(0))).json()).status,'Canceled');
+ assert.equal((await(await call(e,a,'records/job/'+seedId(1))).json()).status,'Rendering');
+ const video={source_type:'url',source:'https://www.youtube.com/watch?v=abcdefghijk',relationship:'campaign',relationship_id:c.id,authorized:true,rights:'Test permission fixture, source video and speech',brief:'Complete authorized moment',clip_profile:'YouTube Shorts',export_mode:'Local only'};
+ r=await call(e,a,'real-video',video);assert.equal(r.status,201,await r.clone().text());const real=await r.json();assert.equal(real.item.format,'clip');assert.equal(real.item.campaign_id,c.id);assert.equal(real.item.disclosure,'Ad • Paid clipping campaign.');assert.equal(real.item.export_mode,'Local only');
+ r=await call(e,a,'real-video',video);assert.equal((await r.json()).created,false);
+ assert.equal((await call(e,a,'real-video',{...video,authorized:false})).status,400);
+ assert.equal((await call(e,a,'real-video',{...video,relationship:'organic'})).status,400);
+ assert.equal((await call(e,b,'real-video',video)).status,404);
+ const portfolio={...video,relationship:'portfolio',relationship_id:'',source:'https://www.youtube.com/watch?v=abcdefghijl'};
+ r=await call(e,a,'real-video',portfolio);assert.equal(r.status,201,await r.clone().text());const spec=await r.json();assert.equal(spec.item.max_clips,1);assert.equal(spec.item.format,'clip');assert.equal(spec.item.monetization,'none');
+ const product=(await(await call(e,a,'records/product',{name:'Fixture product',status:'Ready',facts:'Two parts.\nRed finish.',rights:'Fixture original',evidence:'Fixture observations'})).json());
+ const offer=(await(await call(e,a,'records/affiliate',{name:'Fixture offer',product_id:product.id,program:'Fixture',status:'Approved',approval_ref:'Test approved',affiliate_url:'https://example.com/demo',destination:'Affiliate link'})).json());
+ r=await call(e,a,'real-video',{...video,relationship:'affiliate',relationship_id:offer.id});assert.equal(r.status,201,await r.clone().text());const aff=(await r.json()).item;assert.equal(aff.max_clips,1);assert.equal(aff.affiliate_url,'https://example.com/demo');assert.equal(aff.monetization,'affiliate');
+ const deal=(await(await call(e,a,'records/ugc',{name:'Fixture UGC',brand:'Fixture',status:'Booked',relationship:'Paid',fee_cents:10000,due:'2027-01-15',rights:'Fixture rights',agreement:'Fixture agreement',brief:'Original genuine demo'})).json());
+ r=await call(e,a,'real-video',{...video,relationship:'ugc',relationship_id:deal.id});assert.equal(r.status,201,await r.clone().text());const ugc=(await r.json()).item;assert.equal(ugc.ugc_id,deal.id);assert.equal(ugc.max_clips,1);
+ w=await(await call(e,a,'workspace')).json();assert.equal(w.ledger.length,0);
  assert.equal((await(await call(e,b,'earn')).json()).saved.length,0);
  r=await call(e,b,'earn/seed',{});assert.equal((await r.json()).created,n);
  assert.notEqual((await(await call(e,b,'workspace')).json()).campaign[0].id,c.id);

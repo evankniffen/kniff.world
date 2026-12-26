@@ -60,14 +60,14 @@ try{
  handlers.visibilitychange();await new Promise(setImmediate);
  assert.ok(calls.includes('/slop/api/production?rev=rev1'));
  await click('go','commerce');assert.match(el.innerHTML,/Approved fixture/);assert.match(el.innerHTML,/Scenario net/);
- await click('promo-batch');assert.match(mc.innerHTML,/Verified tray/);assert.match(mc.innerHTML,/verified the facts/);modal.close();
+ await click('real-video','affiliate:o1');assert.match(mc.innerHTML,/Create real video/);assert.match(mc.innerHTML,/Approved fixture/);assert.match(mc.innerHTML,/Actual footage only/);assert.doesNotMatch(mc.innerHTML,/Carousel/);modal.close();
  await click('commerce-tab','products');assert.match(el.innerHTML,/Verified tray/);
  await click('go','ugc');assert.match(el.innerHTML,/Brand deal/);assert.match(el.innerHTML,/Invoice draft/);
  await click('deal-plan','u1');assert.match(mc.innerHTML,/Create deliverables/);modal.close();
  await click('go','ledger');assert.match(el.innerHTML,/Net settled cash/);assert.match(el.innerHTML,/\$7.00/);
  await click('ledger-import');assert.match(mc.innerHTML,/USD cents/);modal.close();
  assert.equal(calls.filter(x=>x.endsWith('/workspace')).length,2);
- await click('go','earn');assert.match(el.innerHTML,/Campaign leads/);assert.match(el.innerHTML,/JoinBrands/);assert.match(el.innerHTML,/Prepare research records/);assert.match(el.innerHTML,/Download product draft/);assert.match(el.innerHTML,/SEGA/);
+ await click('go','earn');assert.match(el.innerHTML,/Campaign leads/);assert.match(el.innerHTML,/Join \/ sign in/);assert.match(el.innerHTML,/Prepare research records/);assert.match(el.innerHTML,/SEGA/);assert.doesNotMatch(el.innerHTML,/Queue original portfolio samples/);await click('earn-tab','ugc');assert.match(el.innerHTML,/JoinBrands/);await click('earn-tab','affiliate');assert.match(el.innerHTML,/TikTok Shop affiliate/);await click('earn-tab','clipping');
  await click('earn-quote','sega-demo');assert.match(mc.innerHTML,/Model one approved clip/);assert.match(mc.innerHTML,/US viewer views only/);modal.close();
  // Review center integration: ready output catalog is refreshed, raw source
  // excluded by default, no multiple video loads, approved metadata survives

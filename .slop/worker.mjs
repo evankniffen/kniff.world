@@ -367,7 +367,12 @@ async function earnRoute(req,e,u,parts){
   return json({checked_on:checkedOn,programs,opportunities,kit:{name:productKit.name,tagline:productKit.tagline,price_suggestion:productKit.priceSuggestion},saved:seeded.filter(p=>ids.has(p.id)).map(p=>p.key)})
  }
  if(parts.length===2&&parts[1]==='seed'&&req.method==='POST')return seedEarn(e,u,false);
- if(parts.length===2&&parts[1]==='samples'&&req.method==='POST')return seedEarn(e,u,true);
+ if(parts.length===2&&parts[1]==='samples'&&req.method==='POST')fail('Graphic portfolio generation retired. Create a video from original or authorized footage.',410);
+ if(parts.length===2&&parts[1]==='retire-samples'&&req.method==='POST'){
+  const ids=await Promise.all(specSamples.map((_,i)=>digest(u.id+':earn-v1:spec-'+i)));
+  const r=await write(e,"UPDATE records SET payload=json_set(payload,'$.status','Canceled','$.stage','Legacy graphic draft retired'),updated=? WHERE owner=? AND kind='job' AND id IN (SELECT value FROM json_each(?)) AND json_extract(payload,'$.status')='Queued' AND json_extract(payload,'$.format')='promo'",clock(),u.id,JSON.stringify(ids));
+  return json({canceled:changes(r)});
+ }
  if(parts.length===2&&parts[1]==='kit'&&req.method==='GET')return response(productKit.body,200,'text/markdown; charset=utf-8',{'content-disposition':'attachment; filename="creator-operations-kit.md"'});
  if(parts.length===2&&parts[1]==='quote'&&req.method==='POST'){
   const x=await smallJSON(req,1500),q=quoteCampaign(x.campaign,x.platform,x.views,x.cost);if(!q)fail('Select an accepting snapshot, platform, and valid integer views and costs.');return json(q)
@@ -485,6 +490,41 @@ async function recordsRoute(req,e,user,kind,id){
  }
  if(id&&req.method==='PUT'){if(['product','affiliate'].includes(kind)){const prior=await ownedRecord(e,user,kind,id);data.catalog_key=prior.catalog_key||''}if(kind==='ledger'){const prior=await ownedRecord(e,user,'ledger',id);if(data.network.toLowerCase()!==(prior.network||'').toLowerCase()||data.transaction_id!==(prior.transaction_id||''))fail('Network and transaction ID are immutable. Delete/reimport only if correcting an ID.');data.network=data.network.toLowerCase()}const r=await write(e,'UPDATE records SET payload=?,updated=? WHERE id=? AND owner=? AND kind=?'+(kind==='job'?" AND json_extract(payload,'$.status') IN ('Queued','Failed','Canceled')":''),JSON.stringify(data),clock(),id,user.id,kind);if(!changes(r))fail('Not found.',404);return json({id,kind,...data})}
  fail('Not found.',404)
+}
+async function realVideo(req,e,u){
+ const x=await smallJSON(req,12000);
+ if(x.authorized!==true)fail('Confirm permission for the exact video, speech and any product claims.');
+ const type=x.source_type,src=str(x.source,1800,true),relation=x.relationship||'organic',rid=str(x.relationship_id||'',64);
+ if(!['cloud','local','url'].includes(type)||!['organic','portfolio','campaign','affiliate','ugc'].includes(relation))fail('Choose an authorized video source and purpose.');
+ if(['campaign','affiliate','ugc'].includes(relation)!==Boolean(rid))fail('Select exactly one approved commercial relationship.');
+ const profile=x.clip_profile||'YouTube Shorts';if(!Object.hasOwn(CLIP_PROFILES,profile))fail('Invalid platform style.');
+ const rights=str(x.rights,1600,true),brief=str(x.brief||'Find self-contained, truthful moments.',1800,true);
+ const attribution={};let context='',label='';
+ if(relation==='campaign'){
+  const c=await ownedRecord(e,u,'campaign',rid);if(c.status!=='Active'||!c.rights||c.rights.startsWith('NOT VERIFIED'))fail('Confirm campaign enrollment and exact source permission first.');
+  attribution.campaign_id=rid;context=c.requirements||'';label=c.name;
+ }else if(relation==='affiliate'){
+  const offer=await ownedRecord(e,u,'affiliate',rid),product=await ownedRecord(e,u,'product',offer.product_id);
+  if(product.status!=='Ready'||!product.evidence||!product.rights)fail('Verify product facts and authorized footage first.');
+  attribution.affiliate_id=rid;context='Verified facts: '+product.facts+'\nOffer restrictions: '+offer.notes;label=product.name;
+ }else if(relation==='ugc'){
+  const deal=await ownedRecord(e,u,'ugc',rid);if(!deal.brief||!deal.agreement||!deal.rights)fail('Record the signed deal, approved brief and media permission first.');
+  attribution.ugc_id=rid;context=deal.brief;label=deal.name;
+ }else if(relation==='portfolio')context='Uncommissioned portfolio specimen; use genuine footage, no claim of client endorsement.';
+ let source,inputs={};
+ if(type==='url'){
+  requireOwner(u);try{source=youtubeLink(src)}catch(err){fail(err.message)}
+  inputs.youtube_url=source.url;source={name:'YouTube · '+source.id};
+ }else if(type==='cloud'){
+  source=await get(e,"SELECT name FROM assets WHERE id=? AND owner=? AND state='ready' AND mime LIKE 'video/%'",src,u.id);inputs.source_id=src;
+ }else{
+  source=await get(e,'SELECT name FROM local_sources WHERE id=? AND owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?))',src,u.id,clock()-300000,clock()-ONLINE);inputs.local_source_id=src;
+ }
+ if(!source)fail('Video source unavailable.');
+ const single=['affiliate','ugc','portfolio'].includes(relation);
+ const data=await normalize(e,u,'job',{...inputs,...attribution,title:(label?label+' · '+source.name:relation==='portfolio'?'Portfolio · '+source.name:source.name).slice(0,160),format:'clip',rights,brief:(brief+'\n'+context).slice(0,6000),clip_profile:profile,clip_strategy:'Best moments',crop:'Adaptive scene',caption_style:'Native',caption_mode:'Auto speech',selection:'Highlights',clip_seconds:x.clip_seconds??CLIP_PROFILES[profile],max_clips:single?1:(x.max_clips??5),retain_audio:x.retain_audio==='Mute'?'Mute':'Retain authorized audio',export_mode:x.export_mode==='Local only'?'Local only':'Cloud and local',monetization:'none',status:'Queued'},null,type==='url');
+ const id=await digest(u.id+':real-video:'+JSON.stringify(data));
+ return json(await insertDeterministic(e,u,'job',id,data),201);
 }
 async function queueURL(req,e,u){
  requireOwner(u);
@@ -968,6 +1008,7 @@ async function api(req,e,u,path){
   return json({...u,storage:{used:stats.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK},youtube:googleReady(e),oauth_key_ready:oauthKeyReady(e)})
  }
  if(parts[0]==='local-sources'&&req.method==='GET')return json(await all(e,'SELECT id,name,size,has_srt,seen FROM local_sources WHERE owner=? AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)) ORDER BY name',u.id,clock()-300000,clock()-ONLINE));
+ if(parts[0]==='real-video'&&req.method==='POST')return realVideo(req,e,u);
  if(parts[0]==='url-clips'&&req.method==='POST')return queueURL(req,e,u);
  if(parts[0]==='review-catalog'&&req.method==='GET')return reviewCatalog(e,u);
  if(parts[0]==='earn')return earnRoute(req,e,u,parts);
