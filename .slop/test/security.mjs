@@ -278,7 +278,21 @@ test('Reviewed publishing: actual visibility, duplicate prevention, uncertain re
   assert.equal((await call(e,'links/'+link+'/reviewed-publish',{method:'POST',cookie,body:{asset_id:id,title:'Invalid < title',description:'#Ad',made_for_kids:false,paid_promotion:true,privacy:'private',confirm:true}})).status,400);
   assert.equal(uploads,0);
 
-  const ok=await upload(id);assert.equal(ok.status,201);const receipt=(await ok.json()).publication;
+  // A campaign-linked asset must obey live recorded brief rules in both publish paths.
+  const campaign='fixture-campaign-approval';
+  const changeCampaign=(payload)=>e.sql.prepare("UPDATE records SET payload=? WHERE id=?").run(JSON.stringify(payload),campaign);
+  e.sql.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(campaign,'owner','campaign',JSON.stringify({name:'Sponsor fixture',status:'Active',rights:'Original authorized fixture',preapproval:'Unknown'}),Date.now(),Date.now());
+  e.sql.prepare("UPDATE records SET payload=json_set(payload,'$.campaign_id',?) WHERE id='fixture-job-disclosure'").run(campaign);
+  assert.equal((await upload(id)).status,400);
+  assert.equal((await call(e,'links/'+link+'/private-upload',{method:'POST',cookie,body:{asset_id:id,title:'Original',description:'#Ad',made_for_kids:false,confirm:true}})).status,400);
+  const active={name:'Sponsor fixture',status:'Active',rights:'Original authorized fixture',preapproval:'Required',preapproval_evidence:'Fixture brief requires preapproval'};
+  changeCampaign({...active,status:'Paused'});assert.equal((await upload(id)).status,400);
+  changeCampaign({...active,preapproval_evidence:''});assert.equal((await upload(id)).status,400);
+  changeCampaign(active);assert.equal((await upload(id)).status,400);
+  assert.equal(uploads,0);
+  const approveBody={asset_id:id,title:'Original video',description:'Original context\n#Ad #Shorts #OriginalTopic #originaltopic',made_for_kids:false,paid_promotion:true,privacy:'public',confirm:true,campaign_preapproval_ref:'Mock sponsor approval receipt 123.'};
+  const ok=await call(e,'links/'+link+'/reviewed-publish',{method:'POST',cookie,body:approveBody});assert.equal(ok.status,201,await ok.clone().text());const receipt=(await ok.json()).publication;
+  assert.deepEqual(receipt.campaign_ids,[campaign]);assert.equal(receipt.campaign_preapproval_ref,approveBody.campaign_preapproval_ref);
   assert.equal(receipt.requested_privacy,'public');assert.equal(receipt.privacy,'private');assert.equal(receipt.status,'Uploaded');
   assert.equal(uploads,1);const again=await upload(id);assert.equal(again.status,200);assert.equal((await again.json()).existing,true);assert.equal(uploads,1);
   assert.equal((await upload(second)).status,502);assert.equal((await upload(second)).status,409);assert.equal(uploads,2);
@@ -293,7 +307,7 @@ test('Windows update is authenticated and old URL renderers cannot claim upgrade
  const e=env(),[,a]=await signIn(e);
  assert.equal((await call(e,'renderer-update')).status,404);
  const d=await call(e,'renderer-update',{cookie:a});
- assert.equal(d.status,200);assert.match(d.headers.get('content-disposition'),/attachment; filename="SLOP_Update_16.cmd"/);
+ assert.equal(d.status,200);assert.match(d.headers.get('content-disposition'),/attachment; filename="SLOP_Update_17.cmd"/);
  const payload=await d.text();assert.match(payload,/::SLOP_DATA_BEGIN/);assert.ok(payload.length>10000);
  const key=(await (await call(e,'renderer',{method:'POST',cookie:a})).json()).key,headers={authorization:'Bearer '+key};
  await call(e,'agent/heartbeat',{method:'POST',headers,body:{allow_url:true,renderer_version:8}});

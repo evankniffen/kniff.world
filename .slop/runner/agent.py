@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Local free renderer. No remote code execution; only structured production jobs."""
-import argparse, getpass, json, os, pathlib, re, tempfile, time, urllib.request, urllib.error, urllib.parse, hashlib, uuid, secrets, threading, contextlib
+import argparse, getpass, json, os, pathlib, re, tempfile, time, urllib.request, urllib.error, urllib.parse, hashlib, uuid, secrets, threading, contextlib, base64, subprocess
 from slop import do_render, load
 from source_cache import SessionSourceCache
 from transcript_store import TranscriptStore
-RENDERER_VERSION=16
+RENDERER_VERSION=17
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 class APIError(RuntimeError):
@@ -216,6 +216,20 @@ def verified_review_source(path,folder,manifest,checkpoint):
         raise ValueError('Local review source changed after verification; restore the original export.')
     return staged
 
+def draft_thumbnail(path,duration,checkpoint=lambda *_:None):
+    # One real frame, never generated cover art. Keep metadata compact (<=3 KiB
+    # JPEG) and do not overwrite or modify the local master if FFmpeg fails.
+    if path.suffix.lower() not in ('.mp4','.webm'):return ''
+    try:
+        seconds=max(0,min(2.0,float(duration or 0)*.15))
+        checkpoint()
+        p=subprocess.run(['ffmpeg','-nostdin','-v','error','-ss',str(seconds),'-i',str(path),'-map','0:v:0','-frames:v','1','-vf','scale=100:180:force_original_aspect_ratio=decrease:flags=fast_bilinear','-c:v','mjpeg','-q:v','23','-threads','1','-f','image2pipe','pipe:1'],capture_output=True,check=True,timeout=8)
+        checkpoint()
+        b=p.stdout
+        return base64.b64encode(b).decode('ascii') if 20<=len(b)<=3150 and b[:3]==b'\xff\xd8\xff' and b[-2:]==b'\xff\xd9' else ''
+    except (ValueError,TypeError,subprocess.SubprocessError,OSError):
+        return ''
+
 def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_url=False):
     job_started=time.monotonic();processing={}
     ms=lambda start:max(0,round((time.monotonic()-start)*1000))
@@ -328,13 +342,17 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
             cloud_limit=int(storage.get('fileLimit',16*1024*1024))
             import review_copy
             sync_archived=j.get('restore_archived') is True
+            selected_file=j.get('review_file') if review_retry else None
+            if selected_file and selected_file not in [p.name for p in targets]:
+                raise ValueError('Selected draft is not in the verified export inventory.')
+            cloud_requested=j.get('export_mode')!='Local only' or bool(selected_file)
             def wants_copy(i):
-                return not review_retry or (not prior_media[i].get('asset_id') and (sync_archived or not prior_media[i].get('archived_asset_id')))
+                return not review_retry or ((not selected_file or targets[i].name==selected_file) and not prior_media[i].get('asset_id') and (sync_archived or not prior_media[i].get('archived_asset_id')))
             requested_targets=[p for i,p in enumerate(targets) if wants_copy(i)]
             requirements={p.name:review_copy.budget_requirements(p,metadata.get(p.name,{}),cloud_limit) for p in requested_targets}
-            if requested_targets and j.get('export_mode')!='Local only' and storage.get('policy')=='published-review-copies':
+            if requested_targets and cloud_requested and storage.get('policy')=='published-review-copies':
                 check('Checking review storage',84)
-                desired=min(40*1024*1024,sum(r[1] for r in requirements.values() if r))
+                desired=min(int(storage.get('limit',40*1024*1024)),sum(r[1] for r in requirements.values() if r))
                 try:
                     # Budget immediately before encoding/upload, not at claim
                     # when another account may still be publishing a batch.
@@ -347,18 +365,21 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
                 except Exception as e:print('Review storage refresh unavailable:',str(e)[:140],flush=True)
             cloud_free=int(storage.get('available',40*1024*1024))
             slots=int(storage.get('assetSlots',200))
-            budgets=review_copy.plan_budgets(requested_targets,metadata,cloud_free,cloud_limit,slots) if j.get('export_mode')!='Local only' else {}
-            omitted_storage=0;wait_requirements=[];quota_blocked=False
+            budgets=review_copy.plan_budgets(requested_targets,metadata,cloud_free,cloud_limit,slots) if cloud_requested else {}
+            omitted_storage=0;wait_requirements=[];quota_blocked=False;thumbnails=[]
             for i,path in enumerate(targets):
                 check('Saving output '+str(i+1)+'/'+str(count),85+int(12*i/max(1,count)))
                 previous=prior_media[i] if review_retry else None
+                if not review_retry or (selected_file and path.name==selected_file):
+                    thumb=draft_thumbnail(path,metadata.get(path.name,{}).get('duration',0),check)
+                    if thumb:thumbnails.append({'index':i,'jpeg':thumb})
                 aid=previous['asset_id'] or None if previous else None
                 rendition=previous.get('rendition','') if aid and previous else ''
-                if wants_copy(i) and j.get('export_mode')!='Local only' and path.name not in budgets:
+                if wants_copy(i) and cloud_requested and path.name not in budgets:
                     omitted_storage+=1
                     if requirements.get(path.name) and (not previous or not previous.get('archived_asset_id')):
                         wait_requirements.append(requirements[path.name][0])
-                if wants_copy(i) and j.get('export_mode')!='Local only' and not warning and path.name in budgets:
+                if wants_copy(i) and cloud_requested and not warning and path.name in budgets:
                     try:
                         upload_path=verified_review_source(path,base,manifest,check) if review_retry else path
                         if path.suffix.lower() in ('.mp4','.webm'):
@@ -391,7 +412,7 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
             storage_wait=min(wait_requirements) if wait_requirements and (not warning or quota_blocked or warning.startswith(''+str(omitted_storage)+' review copy')) and state=='Local ready' and exports else 0
             processing['review_upload']=ms(review_started);processing['total']=ms(job_started)
             check('Finalizing',99);finishing=True
-            api.request('finish','POST',{'job_id':jid,'claim':claim,'status':state,'outputs':uploaded,'local_count':count if exports else 0,'export_folder':relative,'media':media,'failure':warning,'source_title':job['title'] if j.get('youtube_url') else '', 'export_fingerprint':fingerprint if exports else '', 'storage_wait_bytes':storage_wait,**({'processing_ms':processing} if not review_retry else {})},retry=True)
+            api.request('finish','POST',{'job_id':jid,'claim':claim,'status':state,'outputs':uploaded,'local_count':count if exports else 0,'export_folder':relative,'media':media,'failure':warning,'source_title':job['title'] if j.get('youtube_url') else '', 'export_fingerprint':fingerprint if exports else '', 'storage_wait_bytes':storage_wait,'thumbnails':thumbnails,**({'processing_ms':processing} if not review_retry else {})},retry=True)
         print('Completed job:',jid,state,'local folder:',relative,flush=True)
     except LeaseEnded as e:print('Stopped:',jid,str(e),flush=True)
     except Exception as e:

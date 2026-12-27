@@ -26,8 +26,25 @@ const trackFixture={receipts:[
 ],next_refresh_at:0,truncated:false};
 let trackerRefreshes=0,productionResponse=null,queueRequests=[],restoreRequests=[];
 const quickId='quick-queued-job';
+const draftRows=[],draftReads=[],draftEdits=[],draftRestores=[],leadFixtures=[],leadRequests=[];let failDraftLoad=false;
 globalThis.fetch=async(url,opts={})=>{calls.push(url);if(url.endsWith('/workspace'))return Response.json(fixture);
- if(url.endsWith('/earn'))return Response.json({checked_on:checkedOn,programs,opportunities,kit:{name:productKit.name,tagline:productKit.tagline,price_suggestion:productKit.priceSuggestion},saved:[]});
+ if(url.endsWith('/earn'))return Response.json({checked_on:checkedOn,programs,opportunities,kit:{name:productKit.name,tagline:productKit.tagline,price_suggestion:productKit.priceSuggestion},saved:[],leads:leadFixtures});
+ if(url.includes('/drafts?')){
+  const query=new URL(url,'https://kniff.world').searchParams,offset=Number(query.get('offset')),limit=Number(query.get('limit')),state=query.get('state'),q=query.get('q').toLowerCase();
+  draftReads.push({offset,limit,state,q});if(failDraftLoad){failDraftLoad=false;return Response.json({error:'Temporary draft error'},{status:503})}
+  const rows=draftRows.filter(d=>(state==='all'||d.availability===state)&&(!q||JSON.stringify(d).toLowerCase().includes(q)));
+  const counts={all:draftRows.length};for(const k of ['cloud','local','archived','missing'])counts[k]=draftRows.filter(d=>d.availability===k).length;
+  return Response.json({items:rows.slice(offset,offset+limit),total:rows.length,offset,limit,next_offset:offset+limit<rows.length?offset+limit:null,counts,storage:fixture.me.storage,device:fixture.device})
+ }
+ if(url.includes('/drafts/')&&opts.method==='PUT'){
+  const item=draftRows.find(d=>d.id===url.split('/').at(-1)),body=JSON.parse(opts.body);assert.ok(item);draftEdits.push(body);item.draft={title:body.title,description:body.description,paid:body.paid};return Response.json({draft:item.draft})
+ }
+ if(url.endsWith('/restore-clip')){
+  const body=JSON.parse(opts.body);draftRestores.push({job:url.split('/').at(-2),...body});const item=draftRows.find(d=>d.id===body.id);assert.ok(item);item.restoring=true;item.stage='Restoring review copy';return Response.json({ok:true})
+ }
+ if(url.endsWith('/earn/lead')){
+  const body=JSON.parse(opts.body);leadRequests.push(body);const lead={...body,name:'JoinBrands',updated:Date.now()};leadFixtures.splice(0,leadFixtures.length,lead);return Response.json({lead,created:true})
+ }
  if(url.endsWith('/review-catalog'))return Response.json(catalog);
  if(url.endsWith('/upload-tracker'))return Response.json(trackFixture);
  if(url.endsWith('/upload-tracker/refresh')){
@@ -60,7 +77,7 @@ globalThis.fetch=async(url,opts={})=>{calls.push(url);if(url.endsWith('/workspac
  throw Error('Unexpected request: '+url)};
 try{
  runInThisContext(process.env.SLOP_UI_SOURCE==='1'?source:clientScript);await new Promise(setImmediate);
- assert.match(el.innerHTML,/Renderer online/);assert.doesNotMatch(el.innerHTML,/data-form="quick-url"/);assert.match(el.innerHTML,/SLOP_Update_16.cmd/);assert.match(el.innerHTML,/Encoding clip 1\/2/);assert.match(el.innerHTML,/51%/);assert.match(el.innerHTML,/&lt;script&gt;footage/);assert.doesNotMatch(el.innerHTML,/<script>footage/);
+ assert.match(el.innerHTML,/Renderer online/);assert.doesNotMatch(el.innerHTML,/data-form="quick-url"/);assert.match(el.innerHTML,/SLOP_Update_17.cmd/);assert.match(el.innerHTML,/Encoding clip 1\/2/);assert.match(el.innerHTML,/51%/);assert.match(el.innerHTML,/&lt;script&gt;footage/);assert.doesNotMatch(el.innerHTML,/<script>footage/);
  const click=async(action,id,kind)=>handlers.click({target:{closest:()=>({dataset:{action,id,kind},disabled:false})}});
  await click('url-clips');assert.match(mc.innerHTML,/Clip a YouTube link/);assert.match(mc.innerHTML,/name="url"/);assert.match(mc.innerHTML,/Generate clips/);assert.match(mc.innerHTML,/name="clip_profile"/);assert.match(mc.innerHTML,/name="clip_strategy"/);assert.match(mc.innerHTML,/Best moments/);assert.match(mc.innerHTML,/Adaptive scene/);assert.match(mc.innerHTML,/Snapchat Spotlight/);const length={value:35},hint={textContent:''},style={value:'Bold'};handlers.change({target:{name:'clip_profile',value:'TikTok',closest:()=>({querySelector:k=>({'[name=clip_seconds]':length,'[data-profile-help]':hint,'[name=caption_style]':style}[k])})}});assert.equal(length.value,25);assert.equal(style.value,'Native');assert.match(hint.textContent,/Creator Rewards/);modal.close();
  await click('recut','b'.repeat(64));assert.match(mc.innerHTML,/Re-cut source/);assert.match(mc.innerHTML,/Generate new edit/);modal.close();
@@ -162,9 +179,9 @@ try{
  // The next URL draft is not replaced during background polling or table
  // filters. Previously published, archived copies remain distinct from
  // pending/unposted copies; restoration requires an explicit user action.
- fixture.me.role='owner';fixture.device.renderer_version=16;await click('go','job');await click('refresh');
+ fixture.me.role='owner';fixture.device.renderer_version=17;await click('go','job');await click('refresh');
  assert.match(el.innerHTML,/data-form="quick-url"/);assert.match(el.innerHTML,/Generate clips/);
- assert.match(el.innerHTML,/no unauthorized music/);assert.doesNotMatch(el.innerHTML,/V16 update required/);
+ assert.match(el.innerHTML,/no unauthorized music/);assert.doesNotMatch(el.innerHTML,/V17 update required/);
  const quickSubmit=async(url)=>{
   const original=globalThis.FormData;globalThis.FormData=class{get(key){return key==='url'?url:null}};
   const button={disabled:false},error={textContent:''};
@@ -214,5 +231,65 @@ try{
  await click('restore-archived',quickId);assert.equal(restoreRequests.length,0);
  globalThis.confirm=()=>true;await click('restore-archived',quickId);globalThis.confirm=originalConfirm;
  assert.deepEqual(restoreRequests,[{restore_archived:true}]);
+ // Durable library includes cloud, local, archived and legacy unavailable
+ // drafts, persists copy without publishing, restores only the chosen clip.
+ const cloudId='d'.repeat(64),localId='e'.repeat(64),archId='f'.repeat(64),legacyId='1'.repeat(64);
+ const cloudAsset=asset('clip-new','quick.mp4');
+ const base={job_id:quickId,job_title:'Quick source',index:0,can_edit:true,can_restore:true,created:3,updated:5};
+ const saved={title:'Saved cloud title',description:'Saved description #authorized',paid:false};
+ draftRows.push(
+  {...base,id:cloudId,availability:'cloud',asset:cloudAsset,thumbnail_url:'/slop/api/drafts/'+cloudId+'/thumbnail?job_id='+quickId+'&index=0',metadata:{title:'Generated clip',duration:30},draft:saved},
+  {...base,id:localId,index:1,availability:'local',metadata:{title:'Local <master>',duration:40},thumbnail_url:'https://external.example/track.jpg',asset:null},
+  {...base,id:archId,index:2,availability:'archived',metadata:{title:'Archived clip'},asset:null,receipts:[{status:'Uploaded',video_id:'abcdefghijk',channel:'Channel A',privacy:'private'}]},
+  {...base,id:legacyId,index:3,availability:'missing',metadata:{title:'Legacy clip'},asset:null,can_edit:false,can_restore:false}
+ );
+ const quickItem=catalog.items.find(d=>d.asset.id==='clip-new');Object.assign(quickItem,{draft_id:cloudId,draft_index:0,draft:saved});
+ for(let i=0;i<21;i++)draftRows.push({...base,id:'filler'+i,index:i+4,availability:'local',metadata:{title:'Filler '+i},asset:null});
+ await click('go','drafts');
+ assert.match(el.innerHTML,/<h1>Drafts/);assert.match(el.innerHTML,/Saved cloud title/);assert.match(el.innerHTML,/Local &lt;master&gt;/);assert.match(el.innerHTML,/Archived clip/);assert.match(el.innerHTML,/Legacy clip/);
+ assert.match(el.innerHTML,/loading="lazy"/);assert.doesNotMatch(el.innerHTML,/<video |external.example/);assert.match(el.innerHTML,/1–24 of 25/);
+ await click('draft-next');assert.match(el.innerHTML,/25–25 of 25/);assert.match(el.innerHTML,/Filler 20/);
+ await click('draft-prev');assert.match(el.innerHTML,/Saved cloud title/);
+ handlers.change({target:{id:'draft-filter',value:'local'}});await new Promise(setImmediate);
+ assert.equal(draftReads.at(-1).state,'local');assert.match(el.innerHTML,/Local &lt;master&gt;/);assert.doesNotMatch(el.innerHTML,/Saved cloud title/);
+ globalThis.setTimeout=(fn,ms)=>{if(ms===180)fn();return 0};
+ handlers.input({target:{id:'draft-search',value:'Local <master>'}});globalThis.setTimeout=()=>0;await new Promise(setImmediate);
+ assert.equal(draftReads.at(-1).q,'local <master>');assert.doesNotMatch(el.innerHTML,/Filler 0/);
+ await click('draft-open',localId);assert.match(mc.innerHTML,/Restore this clip/);assert.match(mc.innerHTML,/Save draft/);assert.doesNotMatch(mc.innerHTML,/<video /);
+ const submitForm=async(form,id,values)=>{
+  const original=globalThis.FormData;globalThis.FormData=class{get(k){return values[k]??null}};
+  const b={disabled:false},error={textContent:''};
+  try{await handlers.submit({preventDefault(){},target:{dataset:{form,id},querySelector:s=>s==='button[type=submit]'?b:error}})}finally{globalThis.FormData=original}
+  return error.textContent
+ };
+ const beforePublish=published.length;
+ assert.equal(await submitForm('draft-edit',localId,{title:'Local saved',description:'Description #test'}),'');
+ assert.deepEqual(draftEdits.at(-1),{job_id:quickId,index:1,title:'Local saved',description:'Description #test',paid:false});assert.equal(published.length,beforePublish);
+ await click('draft-clear');await click('draft-open',localId);assert.match(mc.innerHTML,/value="Local saved"/);await click('draft-restore',localId);
+ assert.deepEqual(draftRestores,[{job:quickId,index:1,id:localId}]);assert.match(el.innerHTML,/Restoring/);assert.equal(published.length,beforePublish);
+ await click('draft-open',archId);assert.match(mc.innerHTML,/youtube.com\/watch\?v=abcdefghijk/);modal.close();
+ await click('draft-open',legacyId);assert.match(mc.innerHTML,/readonly/);assert.doesNotMatch(mc.innerHTML,/Save draft|Restore this clip/);modal.close();
+ await click('draft-review',cloudId);assert.equal((mc.innerHTML.match(/<video /g)||[]).length,1);assert.match(mc.innerHTML,/Saved cloud title/);assert.match(mc.innerHTML,/Save draft/);
+ handlers.input({target:{name:'review_title',value:'Saved again'}});await click('review-persist-copy');assert.equal(draftEdits.at(-1).title,'Saved again');assert.equal(published.length,beforePublish);modal.close();
+ failDraftLoad=true;await click('draft-refresh');assert.match(el.innerHTML,/Temporary draft error/);await click('draft-refresh');assert.doesNotMatch(el.innerHTML,/Temporary draft error/);
+
+ // Earn leads are actual application tracking, not invented enrollment.
+ await click('go','earn');await click('earn-tab','ugc');assert.match(el.innerHTML,/Remvi/);assert.match(el.innerHTML,/\$75\.00/);assert.match(el.innerHTML,/approved post/i);
+ await click('lead-save','joinbrands');assert.deepEqual(leadRequests.at(-1),{key:'joinbrands',stage:'Saved'});await click('lead-status','joinbrands');
+ assert.match(mc.innerHTML,/actual evidence/i);
+ assert.match(await submitForm('lead-status','joinbrands',{stage:'Approved',evidence:''}),/actual evidence/);assert.equal(leadRequests.length,1);
+ assert.equal(await submitForm('lead-status','joinbrands',{stage:'Applied',evidence:'Actual fixture receipt'}),'');assert.equal(leadRequests.at(-1).stage,'Applied');
+ await click('earn-tab','work');assert.match(el.innerHTML,/JoinBrands/);assert.match(el.innerHTML,/Applied/);
+ await click('earn-quote','remvi-ugc');assert.match(mc.innerHTML,/approved post|approved submission/i);modal.close();
+
+ // Campaign preapproval is independent of editor approval: unknown and
+ // inactive terms cannot approve; Required needs a real draft reference.
+ const paidItem={asset:asset('campaign-test','paid.mp4'),generated:true,job_id:'paid-job',metadata:{title:'Campaign clip',post_caption:'Real clip #ad'},campaigns:[{id:'c1',name:'Test campaign',status:'Active',preapproval:'Unknown'}]};
+ catalog.items.push(paidItem);catalog.remaining=3;
+ await click('review-publish','paid-job');assert.match(mc.innerHTML,/Campaign publishing rules/);assert.match(mc.innerHTML,/before publication/);await click('review-approve-next');assert.match(notice.textContent,/Verify current campaign terms/);modal.close();
+ paidItem.campaigns[0].preapproval='Required';await click('review-publish','paid-job');assert.match(mc.innerHTML,/name="review_campaign_ref"/);await click('review-approve-next');assert.match(notice.textContent,/actual campaign draft approval reference/);
+ handlers.input({target:{name:'review_campaign_ref',value:'Actual draft approval receipt test'}});await click('review-approve-next');
+ handlers.change({target:{name:'review_account',value:'account-a',checked:true}});handlers.change({target:{name:'review_privacy',value:'private'}});handlers.change({target:{name:'review_audience',value:'no'}});handlers.change({target:{name:'review_confirm',checked:true}});
+ assert.equal(await testSubmit(),'');assert.equal(published.at(-1).campaign_preapproval_ref,'Actual draft approval receipt test');assert.equal(published.at(-1).asset_id,'campaign-test');modal.close();
  console.log('UI SMOKE PASS: production, automation, commerce, review navigation, draft editing, exact destination plan, quota, uncertain batch hold, explicit resume, provider receipts, focused owner link creation, ready transition and archive restoration.');
 }finally{globalThis.setTimeout=savedTimeout}

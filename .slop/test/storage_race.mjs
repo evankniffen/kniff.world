@@ -34,7 +34,7 @@ async function setup(){
  e.sql.prepare('INSERT INTO render_uploads VALUES(?,?,?,?)').run(asset,job,'owner','e'.repeat(64));
  // Owner exactly fills the byte quota; only the generated review asset is
  // eligible to free space. The partner asset must never be touched.
- for(const [i,size] of [16*MiB,16*MiB,8*MiB-fixtureBytes.length].entries())put.run('protected-'+i,'owner','raw.mp4','video/mp4',size,'Own','ready',old);
+ for(const [i,size] of [16*MiB,16*MiB,16*MiB,16*MiB,16*MiB,16*MiB-fixtureBytes.length].entries())put.run('protected-'+i,'owner','raw.mp4','video/mp4',size,'Own','ready',old);
  e.sql.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run('partner','Partner','member','f'.repeat(64),old,0);
  put.run('partner-asset','partner','partner.mp4','video/mp4',20,'Own','ready',old);
  return {

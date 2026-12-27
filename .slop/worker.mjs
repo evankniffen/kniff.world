@@ -3,9 +3,10 @@ import {clientScript} from './client-bundle.mjs';
 import {windowsUpdater} from './renderer-updater.mjs';
 import {youtubeLink} from './url-source.mjs';
 import {youtubeSnippet} from './youtube-metadata.mjs';
-import {checkedOn,programs,opportunities,quoteCampaign,productKit,specSamples} from './earn.mjs';
+import {checkedOn,programs,opportunities,quoteCampaign,compareEarnings,productKit,specSamples} from './earn.mjs';
 import {commissionCents,scenario,totals,promoCopy,parseCSV} from './commerce.mjs';
-const P='/slop', DAY=86400000, CHUNK=512*1024, FILE_LIMIT=16*1024*1024, USER_LIMIT=40*1024*1024, TOTAL_LIMIT=160*1024*1024, LEASE=240000, ONLINE=100000;
+import {leadPayload,campaignSeedFields,ugcFeeStatus,campaignPublicationGate} from './earn-workflow.mjs';
+const P='/slop', DAY=86400000, CHUNK=512*1024, FILE_LIMIT=16*1024*1024, USER_LIMIT=96*1024*1024, TOTAL_LIMIT=288*1024*1024, LEASE=240000, ONLINE=100000;
 const CLIP_PROFILES=Object.freeze({'Universal':35,'TikTok':25,'Instagram Reels':28,'YouTube Shorts':60,'Facebook Reels':50,'Snapchat Spotlight':35});
 const CLIP_PROFILE_NAMES=Object.keys(CLIP_PROFILES),MODERN_CLIP_VERSION=12,EDITORIAL_CLIP_VERSION=16;
 const enc=new TextEncoder(), dec=new TextDecoder();
@@ -33,7 +34,7 @@ const changes=r=>Number(r.meta?.changes??0);
 // sole source of a video. Never use global quota pressure to evict a partner's
 // data. A valid provider receipt AND an original local export fingerprint
 // are required before a cloud copy may be archived.
-const REVIEW_STORAGE_VERSION=16, REVIEW_ARCHIVE_GRACE=60000, MAX_ASSETS=200;
+const REVIEW_STORAGE_VERSION=16, DRAFT_RESTORE_VERSION=17, REVIEW_ARCHIVE_GRACE=60000, MAX_ASSETS=200;
 const archiveEligible=`
  FROM assets a JOIN render_uploads ru ON ru.asset=a.id AND ru.owner=a.owner
  JOIN records j ON j.id=ru.job AND j.owner=a.owner AND j.kind='job'
@@ -65,7 +66,7 @@ const archiveEligible=`
 const archiveArgs=(u,cutoff)=>[u.id,cutoff,cutoff,cutoff,cutoff,cutoff];
 async function storageSnapshot(e,u){
  const r=await get(e,'SELECT COALESCE(SUM(CASE WHEN owner=? THEN size ELSE 0 END),0) AS used,COALESCE(SUM(size),0) AS total,COUNT(CASE WHEN owner=? THEN 1 END) AS slots FROM assets',u.id,u.id);
- return {used:r.used,limit:USER_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK,available:Math.max(0,Math.min(USER_LIMIT-r.used,TOTAL_LIMIT-r.total)),assetSlots:Math.max(0,MAX_ASSETS-r.slots)};
+ return {used:r.used,limit:USER_LIMIT,totalLimit:TOTAL_LIMIT,fileLimit:FILE_LIMIT,chunk:CHUNK,available:Math.max(0,Math.min(USER_LIMIT-r.used,TOTAL_LIMIT-r.total)),assetSlots:Math.max(0,MAX_ASSETS-r.slots)};
 }
 async function archiveCandidates(e,u,cutoff){
  return all(e,'SELECT a.id,a.size,j.id AS job_id'+archiveEligible+' ORDER BY a.created,a.id',...archiveArgs(u,cutoff))
@@ -107,7 +108,7 @@ const kinds={
  deliverable:{label:'name',fields:{name:[160,1],ugc_id:['ref','ugc'],format:['enum','Vertical video','Raw footage','Photo','Carousel','Script','Other'],status:['enum','Planned','In production','Review','Revision','Accepted','Delivered'],due:[20],job_id:['ref','job'],asset_id:['asset'],delivery_url:['url'],acceptance:[1000],revisions:['number',0,20],notes:[1500]}},
 
  channel:{label:'name',fields:{name:[120,1],platform:['enum','YouTube','TikTok','Instagram','Facebook','Snapchat','X','Other'],handle:[160,1],url:['url'],notes:[2000]}},
- campaign:{label:'name',fields:{name:[160,1],partner:[120],model:['enum','CPM','Per post','Affiliate','Retainer','Other'],rate_cents:['number',0,100000000],budget_cents:['number',0,100000000],status:['enum','Research','Active','Paused','Complete'],brief_url:['url'],rights:[2000],requirements:[4000]}},
+ campaign:{label:'name',fields:{name:[160,1],partner:[120],model:['enum','CPM','Per post','Affiliate','Retainer','Other'],rate_cents:['number',0,100000000],budget_cents:['number',0,100000000],status:['enum','Research','Active','Paused','Complete'],brief_url:['url'],rights:[2000],requirements:[4000],preapproval:['enum','Unknown','Required','Not required'],preapproval_evidence:[1000]}},
  partner:{label:'name',fields:{name:[160,1],contact:[200],url:['url'],status:['enum','Prospect','Active','Paused','Closed'],terms:[3000]}},
  post:{label:'title',fields:{title:[160,1],channel_id:['ref','channel'],campaign_id:['ref','campaign'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],job_id:['ref','job'],asset_id:['asset'],status:['enum','Draft','Scheduled','Published','Submitted','Approved','Rejected'],scheduled_at:[50],published_url:['url'],caption:[4000],disclosure:[300],views:['number',0,1000000000],engaged_views:[10],stayed_to_watch:[6],avg_view_pct:[7],clicks:['number',0,1000000000],orders:['number',0,1000000000],metric_source:[200],metrics_as_of:[20],notes:[1500]}},
  job:{label:'title',fields:{title:[160,1],campaign_id:['ref','campaign'],format:['enum','carousel','promo','clip'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],product_asset_id:['asset'],creative_angle:[100],affiliate_url:['url'],product_tag:[160],source_id:['asset'],local_source_id:['local'],rights:[2000,1],brief:[6000,1],slides:[6000],clip_profile:['enum',...CLIP_PROFILE_NAMES],clip_strategy:['enum','Best moments','More clips'],clip_seconds:['number',3,180],trim_start:['number',0,86400],trim_end:['number',0,86400],max_clips:['number',1,20],caption_mode:['enum','Off','Auto speech','Provided SRT'],subtitle_text:[10000],crop:['enum','Fit with blur','Fill center','Fit','Smart reframe','Adaptive scene'],caption_style:['enum','Bold','Clean','Yellow','Native'],selection:['enum','Highlights','Sequential'],hook:[130],export_mode:['enum','Cloud and local','Local only'],retain_audio:['enum','Mute','Retain authorized audio'],status:['enum','Queued','Rendering','Ready','Local ready','Failed'],monetization:['enum','none','paid_campaign','affiliate'],offer_id:[300],disclosure:[300]}},
@@ -127,6 +128,7 @@ async function normalize(e,user,kind,input,refCache=null,allowURL=false){
  }
  const dated={affiliate:['valid_until'],ugc:['due','license_end'],deliverable:['due'],post:['metrics_as_of'],ledger:['date']};
  for(const k of dated[kind]||[]){if(data[k]&&(!/^\d{4}-\d{2}-\d{2}$/.test(data[k])||Number.isNaN(Date.parse(data[k]))||new Date(data[k]).toISOString().slice(0,10)!==data[k]))fail('Use a valid YYYY-MM-DD date.')}
+ if(kind==='campaign'&&data.preapproval!=='Unknown'&&!data.preapproval_evidence)fail('Document the actual campaign preapproval requirement from the brief.');
  if(kind==='product'&&data.status==='Ready'){
   const facts=data.facts.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
   if(new Set(facts).size<2||facts.some(x=>x.length>160)||!data.evidence||!data.rights)fail('Ready products need at least two distinct verified facts (160 characters each), evidence and rights.');
@@ -260,7 +262,7 @@ async function auth(req,e){
 }
 function requireOwner(user){if(user.role!=='owner')fail('Not found.',404)}
 function publicAsset(a){return {id:a.id,name:a.name,mime:a.mime,size:a.size,rights:a.rights,state:a.state,created:a.created}}
-function record(r){const {agent_claim,agent_receipt,agent_finish_hash,...p}=JSON.parse(r.payload);return {id:r.id,kind:r.kind,...p,created:r.created,updated:r.updated}}
+function record(r){const {agent_claim,agent_receipt,agent_finish_hash,draft_thumbnails,...p}=JSON.parse(r.payload);return {id:r.id,kind:r.kind,...p,created:r.created,updated:r.updated}}
 function jobSummary(r){const j=record(r);return {id:j.id,kind:j.kind,title:j.title,format:j.format,clip_profile:j.clip_profile||'Universal',required_renderer_version:j.required_renderer_version||0,youtube_url:j.youtube_url||'',status:j.status,created:j.created,updated:j.updated,stage:j.stage||'',progress:j.progress||0,attempts:j.attempts||0,local_count:j.local_count||0,output_count:j.output_count??(j.outputs||[]).length,media_count:j.media_count??(j.media||[]).length,archived_count:j.archived_count??(j.media||[]).filter(m=>m.archived_asset_id&&!m.asset_id).length,waiting_count:j.waiting_count??(j.media||[]).filter(m=>!m.asset_id&&!m.archived_asset_id).length,export_folder:j.export_folder||'',failure:(j.failure||'').slice(0,300),processing_ms:processingTiming(j.processing_ms),offer_id:j.offer_id||'',product_id:j.product_id||'',affiliate_id:j.affiliate_id||'',ugc_id:j.ugc_id||''}}
 const defaults={enabled:false,rights:'',brief:'',clip_profile:'Universal',clip_seconds:35,max_clips:5,caption_mode:'Auto speech',crop:'Smart reframe',caption_style:'Native',selection:'Highlights',retain_audio:'Mute',export_mode:'Local only'};
 async function automation(e,u){const r=await get(e,'SELECT payload FROM automation_settings WHERE owner=?',u.id);const saved=r?JSON.parse(r.payload):{};const {url_capable,renderer_version,...preset}=saved;return {...defaults,...preset}}
@@ -322,8 +324,25 @@ async function jobAction(req,e,u,id,action){
   return json(await insertDeterministic(e,u,'job',recutId,data),201);
  }
  if(action==='cancel'){
-  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status',CASE WHEN json_extract(payload,'$.review_retry')=1 THEN 'Local ready' ELSE 'Canceled' END,'$.stage','Canceled','$.progress',0),'$.agent_claim','$.review_retry'),updated=? WHERE id=? AND owner=? AND json_extract(payload,'$.status') IN ('Queued','Rendering')",clock(),id,u.id);
+  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status',CASE WHEN json_extract(payload,'$.review_retry')=1 THEN 'Local ready' ELSE 'Canceled' END,'$.stage','Canceled','$.progress',0),'$.agent_claim','$.review_retry','$.review_file'),updated=? WHERE id=? AND owner=? AND json_extract(payload,'$.status') IN ('Queued','Rendering')",clock(),id,u.id);
   if(!changes(r))fail('Job is no longer cancelable.',409);await write(e,'DELETE FROM agent_claims WHERE job=? AND owner=?',id,u.id);return json({ok:true})
+ }
+ if(action==='restore-clip'){
+  const x=await smallJSON(req,2500),index=integer(x.index,0,24),m=j.media?.[index];
+  if(!m||await draftId(u,id,index,m)!==x.id)fail('Draft not found.',404);
+  if(m.asset_id&&await get(e,"SELECT id FROM assets WHERE id=? AND owner=? AND state='ready' AND mime LIKE 'video/%'",m.asset_id,u.id))return json({ok:true,existing:true,asset_id:m.asset_id});
+  if(!verifiedDraft(j,id,m))fail('This draft does not have a verified local master.',409);
+  if(j.review_retry===true&&j.review_file===m.file&&['Queued','Rendering'].includes(j.status))return json({ok:true,review_only:true,pending:true});
+  if(!['Ready','Local ready','Failed','Canceled'].includes(j.status))fail('Wait for the existing job to finish.',409);
+  // Reclaim only already-published cache copies. Keep every unposted draft.
+  // Targeted review is allowed even if another sibling remains unavailable.
+  await reclaimReviewStorage(e,u,Math.min(FILE_LIMIT,Math.max(768*1024,Math.ceil(Number(m.duration||0)*55000))),1);
+  const now=clock(),r=await e.DB.batch([
+   statement(e,`UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage','Restoring selected draft','$.progress',0,'$.attempts',0,'$.failure','','$.review_retry',json('true'),'$.review_file',?,'$.restore_archived',json('true'),'$.required_renderer_version',MAX(COALESCE(json_extract(payload,'$.required_renderer_version'),0),?)),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status') IN ('Ready','Local ready','Failed','Canceled') AND json_extract(payload,'$.export_fingerprint')=? AND json_extract(payload,'$.media['||?||'].file')=?`,m.file,DRAFT_RESTORE_VERSION,now,id,u.id,j.export_fingerprint,String(index),m.file),
+   statement(e,"DELETE FROM assets WHERE owner=? AND state='uploading' AND id IN (SELECT asset FROM render_uploads WHERE owner=? AND job=?) AND EXISTS(SELECT 1 FROM records WHERE id=? AND owner=? AND updated=? AND json_extract(payload,'$.status')='Queued' AND json_extract(payload,'$.review_retry')=1)",u.id,u.id,id,id,u.id,now)
+  ]);
+  if(!changes(r[0]))fail('Draft changed; refresh and try again.',409);
+  return json({ok:true,review_only:true,pending:true});
  }
  if(action==='retry-review'){
   // Upload only missing review copies from a previously verified local export.
@@ -340,7 +359,7 @@ async function jobAction(req,e,u,id,action){
     }
    }
    const now=clock(),r=await e.DB.batch([
-    statement(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage','Waiting to restore local review copies (renderer v10+)','$.progress',0,'$.attempts',0,'$.failure','','$.export_mode','Cloud and local','$.review_retry',json('true'),'$.restore_archived',json(?),'$.storage_wait_bytes',0,'$.required_renderer_version',MAX(COALESCE(json_extract(payload,'$.required_renderer_version'),0),?)),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND kind='job' AND (json_extract(payload,'$.status') IN ('Local ready','Failed','Canceled') OR (json_extract(payload,'$.status')='Ready' AND ?=1)) AND json_extract(payload,'$.export_folder')=? AND COALESCE(json_extract(payload,'$.local_count'),0)>0",JSON.stringify(restoreArchives),archived?REVIEW_STORAGE_VERSION:10,now,id,u.id,archived&&restoreArchives?1:0,j.export_folder),
+    statement(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage','Waiting to restore local review copies (renderer v10+)','$.progress',0,'$.attempts',0,'$.failure','','$.export_mode','Cloud and local','$.review_retry',json('true'),'$.restore_archived',json(?),'$.storage_wait_bytes',0,'$.required_renderer_version',MAX(COALESCE(json_extract(payload,'$.required_renderer_version'),0),?)),'$.agent_claim','$.agent_receipt','$.agent_finish_hash','$.review_file'),updated=? WHERE id=? AND owner=? AND kind='job' AND (json_extract(payload,'$.status') IN ('Local ready','Failed','Canceled') OR (json_extract(payload,'$.status')='Ready' AND ?=1)) AND json_extract(payload,'$.export_folder')=? AND COALESCE(json_extract(payload,'$.local_count'),0)>0",JSON.stringify(restoreArchives),archived?REVIEW_STORAGE_VERSION:10,now,id,u.id,archived&&restoreArchives?1:0,j.export_folder),
     // Only incomplete temporary cloud chunks belonging to this exact job.
     // The local export is the source of truth; complete assets never get removed.
     statement(e,"DELETE FROM assets WHERE owner=? AND state='uploading' AND id IN (SELECT asset FROM render_uploads WHERE owner=? AND job=?) AND EXISTS(SELECT 1 FROM records WHERE id=? AND owner=? AND updated=? AND json_extract(payload,'$.status')='Queued' AND json_extract(payload,'$.review_retry')=1)",u.id,u.id,id,id,u.id,now)
@@ -383,22 +402,152 @@ function editorialMetadata(m){
  if([13,14,15,16].includes(m.editorial_version))q.editorial_version=m.editorial_version;
  return q
 }
+// The catalogue is keyed by the durable job inventory, not the ephemeral
+// review assets table. No catalogue read can upload, reclaim bytes or approve.
+const draftFile=m=>typeof m?.file==='string'&&/^[A-Za-z0-9_.-]{1,100}\.(mp4|webm)$/i.test(m.file);
+async function draftId(u,job,index,m){
+ return draftFile(m)?digest(u.id+':'+job+':'+m.file):digest(u.id+':draft:'+job+':'+index+':'+(m?.asset_id||''));
+}
+function verifiedDraft(j,id,m){
+ return draftFile(m)&&typeof j.export_folder==='string'&&new RegExp('^'+id+'/[a-f0-9]{20}$').test(j.export_folder)&&/^[a-f0-9]{64}$/.test(j.export_fingerprint||'')&&Number.isSafeInteger(j.local_count)&&j.local_count>0&&Array.isArray(j.media)&&j.local_count===j.media.length;
+}
+function savedDraft(v){
+ return v&&typeof v==='object'&&typeof v.title==='string'&&typeof v.description==='string'&&typeof v.paid==='boolean'?{title:v.title,description:v.description,paid:v.paid,updated:Number(v.updated)||0}:null;
+}
+async function draftCampaignMap(e,u,ids){
+ const distinct=[...new Set(ids.filter(id=>typeof id==='string'&&id))];
+ if(!distinct.length)return new Map();
+ const rows=await all(e,"SELECT id,json_extract(payload,'$.name') AS name,json_extract(payload,'$.status') AS status,json_extract(payload,'$.preapproval') AS preapproval FROM records WHERE owner=? AND kind='campaign' AND id IN(SELECT value FROM json_each(?))",u.id,JSON.stringify(distinct));
+ const map=new Map(rows.map(c=>[c.id,{id:c.id,name:c.name||'Campaign',status:c.status||'Unknown',preapproval:c.preapproval||'Unknown'}]));
+ for(const id of distinct)if(!map.has(id))map.set(id,{id,name:'Campaign unavailable',status:'Unavailable',preapproval:'Unknown'});
+ return map
+}
+const draftInventory=`
+ WITH inventory AS (
+  SELECT r.id AS job_id,r.created,r.updated,r.payload AS p,CAST(m.key AS INTEGER) AS idx,m.value AS md
+   FROM records r JOIN json_each(r.payload,'$.media') m
+   WHERE r.owner=? AND r.kind='job'
+    AND (lower(COALESCE(json_extract(m.value,'$.file'),'')) LIKE '%.mp4' OR lower(COALESCE(json_extract(m.value,'$.file'),'')) LIKE '%.webm'
+     OR EXISTS(SELECT 1 FROM assets a WHERE a.owner=r.owner AND a.id=json_extract(m.value,'$.asset_id') AND a.mime LIKE 'video/%'))
+  UNION ALL
+  SELECT r.id,r.created,r.updated,r.payload,25+CAST(o.key AS INTEGER),json_object('title',COALESCE(json_extract(r.payload,'$.title'),a.name),'asset_id',a.id,'file',a.name)
+   FROM records r JOIN json_each(r.payload,'$.outputs') o JOIN assets a ON a.owner=r.owner AND a.id=o.value AND a.state='ready' AND a.mime LIKE 'video/%'
+   WHERE r.owner=? AND r.kind='job' AND NOT EXISTS(SELECT 1 FROM json_each(r.payload,'$.media') m WHERE json_extract(m.value,'$.asset_id')=a.id)
+ ), drafts AS (
+  SELECT i.job_id,i.created,i.updated,i.idx,i.md,json_extract(i.p,'$.title') AS job_title,json_extract(i.p,'$.status') AS job_status,
+  json_extract(i.p,'$.stage') AS stage,json_extract(i.p,'$.progress') AS progress,substr(COALESCE(json_extract(i.p,'$.failure'),''),1,500) AS failure,
+  json_extract(i.p,'$.review_retry') AS retry,json_extract(i.p,'$.review_file') AS review_file,
+  json_extract(i.p,'$.draft_edits.'||i.idx) AS draft,COALESCE(json_extract(i.p,'$.draft_thumbnails.'||i.idx),'')!='' AS thumb,
+  json_extract(i.p,'$.campaign_id') AS campaign_id,json_extract(i.p,'$.affiliate_id') AS affiliate_id,json_extract(i.p,'$.ugc_id') AS ugc_id,
+  a.id AS asset_id,a.name AS asset_name,a.mime AS asset_mime,a.size AS asset_size,a.rights AS asset_rights,a.state AS asset_state,a.created AS asset_created,
+  CASE WHEN i.idx<25 AND length(COALESCE(json_extract(i.md,'$.file'),'')) BETWEEN 5 AND 100 AND json_extract(i.md,'$.file') NOT GLOB '*[^A-Za-z0-9_.-]*' AND length(json_extract(i.p,'$.export_fingerprint'))=64 AND json_extract(i.p,'$.export_fingerprint') NOT GLOB '*[^a-f0-9]*'
+   AND json_extract(i.p,'$.export_folder') GLOB i.job_id||'/????????????????????'
+   AND substr(json_extract(i.p,'$.export_folder'),length(i.job_id)+2) NOT GLOB '*[^a-f0-9]*'
+   AND json_extract(i.p,'$.local_count')>0 AND json_extract(i.p,'$.local_count')=json_array_length(i.p,'$.media') THEN 1 ELSE 0 END AS has_master
+  FROM inventory i LEFT JOIN assets a ON a.owner=? AND a.id=json_extract(i.md,'$.asset_id') AND a.state='ready' AND a.mime LIKE 'video/%'
+ ), available AS (
+  SELECT *,CASE WHEN asset_id IS NOT NULL THEN 'cloud' WHEN has_master=1 AND COALESCE(json_extract(md,'$.archived_asset_id'),'')!='' THEN 'archived' WHEN has_master=1 THEN 'local' ELSE 'missing' END AS availability FROM drafts
+ )
+`;
+async function draftLibrary(req,e,u){
+ const q=new URL(req.url).searchParams;
+ const state=q.get('state')||'all',limit=integer(q.get('limit')??24,1,48),offset=integer(q.get('offset')??0,0,25000),term=str(q.get('q')||'',160);
+ if(!['all','cloud','local','archived','missing'].includes(state))fail('Invalid draft filter.');
+ const filter=" WHERE (?='' OR instr(lower(COALESCE(job_title,'')),lower(?))>0 OR instr(lower(COALESCE(json_extract(md,'$.title'),'')),lower(?))>0 OR instr(lower(COALESCE(json_extract(md,'$.file'),'')),lower(?))>0 OR instr(lower(COALESCE(json_extract(draft,'$.title'),'')),lower(?))>0 OR instr(lower(COALESCE(json_extract(md,'$.description'),'')),lower(?))>0 OR instr(lower(COALESCE(json_extract(md,'$.hashtags'),'')),lower(?))>0)";
+ const params=[u.id,u.id,u.id,...Array(7).fill(term)];
+ const [countRows,rows,storage,device]=await Promise.all([
+  all(e,draftInventory+'SELECT availability,COUNT(*) AS n FROM available'+filter+' GROUP BY availability',...params),
+  all(e,draftInventory+'SELECT * FROM available'+filter+" AND (?='all' OR availability=?) ORDER BY created DESC,job_id,idx LIMIT ? OFFSET ?",...params,state,state,limit,offset),
+  storageStatus(e,u),deviceState(e,u)
+ ]);
+ const counts={all:0,cloud:0,local:0,archived:0,missing:0};
+ for(const r of countRows){counts[r.availability]=r.n;counts.all+=r.n}
+ const items=await Promise.all(rows.map(async r=>{
+  const metadata=JSON.parse(r.md),id=await draftId(u,r.job_id,r.idx,metadata);
+  const can_restore=r.availability!=='cloud'&&r.has_master===1&&draftFile(metadata);
+  const restoring=!!(r.retry&&['Queued','Rendering'].includes(r.job_status)&&(!r.review_file||r.review_file===metadata.file)&&r.availability!=='cloud');
+  return {id,job_id:r.job_id,job_title:r.job_title,job_status:r.job_status,created:r.created,updated:r.updated,index:r.idx,metadata,
+   asset:r.asset_id?publicAsset({id:r.asset_id,name:r.asset_name,mime:r.asset_mime,size:r.asset_size,rights:r.asset_rights,state:r.asset_state,created:r.asset_created}):null,
+   availability:can_restore?r.availability:r.availability==='cloud'?'cloud':'missing',can_restore,restoring,can_edit:r.idx<25,draft:savedDraft(r.draft?JSON.parse(r.draft):null),stage:r.stage||'',progress:r.progress||0,failure:r.failure||'',
+   thumbnail_url:r.thumb?P+'/api/drafts/'+id+'/thumbnail?job_id='+encodeURIComponent(r.job_id)+'&index='+r.idx:'',
+   campaign_id:r.campaign_id||'',affiliate_id:r.affiliate_id||'',ugc_id:r.ugc_id||'',receipts:[]};
+ }));
+ const idsOf=x=>[x.id,x.asset?.id,x.metadata.asset_id,x.metadata.archived_asset_id].filter(Boolean);
+ const ids=[...new Set(items.flatMap(idsOf))];
+ if(ids.length){
+  const p=JSON.stringify(ids);
+  const [legacy,reviewed]=await Promise.all([
+   all(e,"SELECT asset AS asset_id,channel,CASE WHEN state='private' THEN 'Uploaded' WHEN state='sending' THEN 'Sending' ELSE 'Needs check' END AS status,video_id,'private' AS privacy,updated FROM private_uploads WHERE owner=? AND asset IN(SELECT value FROM json_each(?))",u.id,p),
+   all(e,"SELECT json_extract(payload,'$.asset_id') AS asset_id,json_extract(payload,'$.channel') AS channel,json_extract(payload,'$.status') AS status,json_extract(payload,'$.video_id') AS video_id,json_extract(payload,'$.privacy') AS privacy,updated FROM records WHERE owner=? AND kind='publication' AND json_extract(payload,'$.asset_id') IN(SELECT value FROM json_each(?))",u.id,p)
+  ]);
+  const byId=new Map();for(const r of [...legacy,...reviewed]){
+   const list=byId.get(r.asset_id)||[];list.push({status:r.status,video_id:r.video_id||'',channel:r.channel,privacy:r.privacy||'',updated:r.updated,url:validVideoID(r.video_id)?'https://www.youtube.com/watch?v='+r.video_id:''});byId.set(r.asset_id,list);
+  }
+  for(const item of items)item.receipts=[...new Set(idsOf(item))].flatMap(id=>byId.get(id)||[]).sort((a,b)=>b.updated-a.updated);
+ }
+ const campaigns=await draftCampaignMap(e,u,items.map(i=>i.campaign_id));
+ for(const item of items)item.campaigns=item.campaign_id?[campaigns.get(item.campaign_id)]:[];
+ const total=counts[state];
+ return json({items,total,offset,limit,next_offset:offset+items.length<total?offset+items.length:null,counts,storage,device})
+}
+async function draftRoute(req,e,u,parts){
+ if(parts.length===1&&req.method==='GET')return draftLibrary(req,e,u);
+ const id=parts[1];
+ if(!/^[a-f0-9]{64}$/.test(id||''))fail('Not found.',404);
+ const x=req.method==='PUT'&&parts.length===2?await smallJSON(req,22000):Object.fromEntries(new URL(req.url).searchParams);
+ const job=str(x.job_id,64,true),index=integer(x.index,0,24);
+ if(!/^[a-f0-9-]{36,64}$/.test(job))fail('Not found.',404);
+ const row=await get(e,"SELECT * FROM records WHERE id=? AND owner=? AND kind='job'",job,u.id);
+ if(!row)fail('Not found.',404);const j=record(row),m=j.media?.[index];
+ if(!m||await draftId(u,job,index,m)!==id)fail('Not found.',404);
+ if(parts[2]==='thumbnail'&&parts.length===3&&req.method==='GET'){
+  const jpeg=thumbnail(JSON.parse(row.payload).draft_thumbnails?.[index]);
+  if(!jpeg)fail('Not found.',404);
+  return response(unb64(jpeg),200,'image/jpeg',{'content-security-policy':"sandbox; default-src 'none'"});
+ }
+ if(parts.length===2&&req.method==='PUT'){
+  const title=str(x.title,100,true),description=str(x.description,4000);
+  youtubeSnippet(title,description);
+  if(typeof x.paid!=='boolean')fail('Invalid draft settings.');
+  if(m.disclosure&&(!x.paid||!description.toLowerCase().includes(m.disclosure.toLowerCase())))fail('Keep the required commercial disclosure and paid-promotion setting.');
+
+  const saved={title,description,paid:x.paid,updated:clock()};
+  // Updating a copy never mutates the generated inventory, publishing receipt,
+  // or approval status. Compare the exact existing item to avoid stale writes.
+  const r=await write(e,`UPDATE records SET payload=json_set(payload,'$.draft_edits.'||?,json(?)) WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.media['||?||']')=json(?)`,String(index),JSON.stringify(saved),job,u.id,String(index),JSON.stringify(m));
+  if(!changes(r))fail('Draft changed; refresh and try again.',409);
+  return json({ok:true,draft:saved});
+ }
+ fail('Not found.',404)
+}
+function thumbnail(v){
+ // JPEG only; bound bytes before decoding, accept no data URLs or user CSS.
+ if(typeof v!=='string'||v.length>4200||!/^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(v))return '';
+ try{const b=unb64(v);return b.length>=20&&b.length<=3150&&b[0]===255&&b[1]===216&&b[2]===255&&b.at(-2)===255&&b.at(-1)===217?v:''}catch{return ''}
+}
 async function reviewCatalog(e,u){
  const since=clock()-DAY;
  const [assets,rows,legacy,reviewed,counts]=await Promise.all([
   all(e,"SELECT id,name,mime,size,rights,state,created FROM assets WHERE owner=? AND state='ready' AND mime LIKE 'video/%' ORDER BY created DESC LIMIT 200",u.id),
-  all(e,"SELECT r.id AS job_id,a.id AS asset_id,m.value AS metadata FROM records r JOIN json_each(r.payload,'$.media') m JOIN assets a ON a.id=json_extract(m.value,'$.asset_id') AND a.owner=r.owner WHERE r.owner=? AND r.kind='job' AND a.state='ready' AND a.mime LIKE 'video/%' ORDER BY r.updated DESC",u.id),
+  all(e,"SELECT r.id AS job_id,a.id AS asset_id,m.value AS metadata,CAST(m.key AS INTEGER) AS idx,json_extract(r.payload,'$.draft_edits.'||m.key) AS draft,json_extract(r.payload,'$.campaign_id') AS campaign_id FROM records r JOIN json_each(r.payload,'$.media') m JOIN assets a ON a.id=json_extract(m.value,'$.asset_id') AND a.owner=r.owner WHERE r.owner=? AND r.kind='job' AND a.state='ready' AND a.mime LIKE 'video/%' ORDER BY r.updated DESC",u.id),
   all(e,"SELECT p.asset AS asset_id,p.channel,CASE WHEN p.state='private' THEN 'Uploaded' WHEN p.state='sending' THEN 'Sending' ELSE 'Needs check' END AS status,p.video_id,EXISTS(SELECT 1 FROM records j JOIN json_each(j.payload,'$.media') m WHERE j.owner=p.owner AND j.kind='job' AND json_extract(m.value,'$.archived_asset_id')=p.asset AND COALESCE(json_extract(m.value,'$.asset_id'),'')='') AS archived FROM private_uploads p WHERE p.owner=?",u.id),
   all(e,"SELECT json_extract(r.payload,'$.asset_id') AS asset_id,json_extract(r.payload,'$.channel') AS channel,json_extract(r.payload,'$.status') AS status,json_extract(r.payload,'$.video_id') AS video_id,EXISTS(SELECT 1 FROM records j JOIN json_each(j.payload,'$.media') m WHERE j.owner=r.owner AND j.kind='job' AND json_extract(m.value,'$.archived_asset_id')=json_extract(r.payload,'$.asset_id') AND COALESCE(json_extract(m.value,'$.asset_id'),'')='') AS archived FROM records r WHERE r.owner=? AND r.kind='publication'",u.id),
   get(e,"SELECT (SELECT COUNT(*) FROM private_uploads WHERE owner=? AND updated>?)+(SELECT COUNT(*) FROM records WHERE owner=? AND kind='publication' AND created>?) AS used",u.id,since,u.id,since)
  ]);
  const metadata=new Map();
- for(const row of rows)if(!metadata.has(row.asset_id))metadata.set(row.asset_id,{job_id:row.job_id,metadata:JSON.parse(row.metadata)});
+ for(const row of rows)if(!metadata.has(row.asset_id)){
+  const m=JSON.parse(row.metadata);
+  metadata.set(row.asset_id,{job_id:row.job_id,metadata:m,draft_id:await draftId(u,row.job_id,row.idx,m),draft_index:row.idx,draft:savedDraft(row.draft?JSON.parse(row.draft):null)});
+ }
  // Include legacy generated media whose metadata is absent, without treating
  // an unedited source upload as a generated clip.
- const generated=await all(e,"SELECT r.id AS job_id,a.id AS asset_id FROM records r JOIN json_each(r.payload,'$.outputs') o JOIN assets a ON a.id=o.value AND a.owner=r.owner WHERE r.owner=? AND r.kind='job' AND a.state='ready' AND a.mime LIKE 'video/%' ORDER BY r.updated DESC",u.id);
+ const generated=await all(e,"SELECT r.id AS job_id,a.id AS asset_id,json_extract(r.payload,'$.campaign_id') AS campaign_id FROM records r JOIN json_each(r.payload,'$.outputs') o JOIN assets a ON a.id=o.value AND a.owner=r.owner WHERE r.owner=? AND r.kind='job' AND a.state='ready' AND a.mime LIKE 'video/%' ORDER BY r.updated DESC",u.id);
  for(const row of generated)if(!metadata.has(row.asset_id))metadata.set(row.asset_id,{job_id:row.job_id,metadata:null});
- return json({items:assets.map(a=>({asset:publicAsset(a),metadata:metadata.get(a.id)?.metadata||null,job_id:metadata.get(a.id)?.job_id||'',generated:metadata.has(a.id)})),remaining:Math.max(0,10-(counts?.used||0)),submissions:[...legacy,...reviewed]});
+ const campaignRows=[...rows,...generated].filter(r=>r.campaign_id);
+ const campaignMap=await draftCampaignMap(e,u,campaignRows.map(r=>r.campaign_id));
+ const assetCampaigns=new Map();
+ for(const row of campaignRows){const a=assetCampaigns.get(row.asset_id)||new Map();a.set(row.campaign_id,campaignMap.get(row.campaign_id));assetCampaigns.set(row.asset_id,a)}
+ return json({items:assets.map(a=>({asset:publicAsset(a),metadata:metadata.get(a.id)?.metadata||null,job_id:metadata.get(a.id)?.job_id||'',draft_id:metadata.get(a.id)?.draft_id||'',draft_index:metadata.get(a.id)?.draft_index??null,draft:metadata.get(a.id)?.draft||null,campaigns:[...(assetCampaigns.get(a.id)?.values()||[])],generated:metadata.has(a.id)})),remaining:Math.max(0,10-(counts?.used||0)),submissions:[...legacy,...reviewed]});
 }
 
 function commerceSummary(data){
@@ -406,7 +555,7 @@ function commerceSummary(data){
  const group=(key,id)=>totals(ledger.filter(l=>l[key]===id));
  const offerMetrics=offers.map(o=>{const related=posts.filter(p=>p.affiliate_id===o.id);return {id:o.id,commission:commissionCents(o),scenario:scenario(o),actual:group('affiliate_id',o.id),views:related.reduce((a,p)=>a+(p.views||0),0),clicks:related.reduce((a,p)=>a+(p.clicks||0),0),orders:related.reduce((a,p)=>a+(p.orders||0),0)}});
  const campaignMetrics=(data.campaign||[]).map(c=>{const approved=posts.filter(p=>p.campaign_id===c.id&&p.status==='Approved'),views=approved.reduce((a,p)=>a+(p.views||0),0);return {id:c.id,actual:group('campaign_id',c.id),approved:approved.length,views,scenario:c.model==='CPM'?Math.round(views*c.rate_cents/1000):c.model==='Per post'?approved.length*c.rate_cents:null}});
- const dealMetrics=deals.map(d=>({id:d.id,actual:group('ugc_id',d.id),accepted:(data.deliverable||[]).filter(x=>x.ugc_id===d.id&&['Accepted','Delivered'].includes(x.status)).length}));
+ const dealMetrics=deals.map(d=>({id:d.id,actual:group('ugc_id',d.id),...ugcFeeStatus(d,ledger,data.deliverable||[],new Date(clock()).toISOString().slice(0,10))}));
  return {actual:totals(ledger),offers:offerMetrics,deals:dealMetrics,campaigns:campaignMetrics}
 }
 async function ownedRecord(e,u,kind,id){
@@ -423,9 +572,7 @@ async function insertDeterministic(e,u,kind,id,data){
 function earnPlan(sampleOnly=false){
  if(sampleOnly)return specSamples.map((p,i)=>({key:'spec-'+i,kind:'job',data:{...p,format:'promo',rights:'Original SLOP-written text and graphics only; no third-party footage, music, client brand or endorsement.',monetization:'none',export_mode:'Local only',status:'Queued'}}));
  return [
-  ...opportunities.filter(c=>c.status==='Accepting clips').map(c=>({key:c.id,kind:'campaign',data:{
-   name:c.name,partner:c.partner,model:c.model,rate_cents:c.rates.length&&c.rates.every(r=>r.rate===c.rates[0].rate&&r.qualifier==='Approved qualifying views')?c.rates[0].rate:0,budget_cents:c.budget,status:'Research',brief_url:c.url,rights:'NOT VERIFIED. Join the official offer and document the exact permitted assets and commercial-use rights before clipping or posting.',
-   requirements:'Public snapshot checked '+checkedOn+'; availability and terms may have changed. '+c.notes+' '+c.rates.map(r=>r.platform+': '+(r.rate/100).toFixed(2)+' USD per 1,000 eligible views before fees; min '+(r.min/100).toFixed(2)+', max '+(r.max/100).toFixed(2)+'; '+r.qualifier).join('; ')+'. Remaining pool observed: '+(c.remaining===null?'unknown':(c.remaining/100).toFixed(2)+' USD')+'. Confirm all account-specific rules, preapproval, attribution, restrictions, disclosures and budget. This is a prospect, not acceptance or expected payout.'}})),
+  ...opportunities.filter(c=>c.status==='Accepting clips').map(c=>({key:c.id,kind:'campaign',data:campaignSeedFields(c,checkedOn)})),
   ...programs.filter(p=>p.partner).map(p=>({key:p.id,kind:'partner',data:{name:p.name,url:p.url,status:'Prospect',terms:'Public program research '+checkedOn+'. '+p.route+' '+p.gate+' Official reference: '+p.source+' No enrollment or fee authorized.'}})),
   {key:'creator-kit',kind:'product',data:{name:productKit.name,brand:'SLOP',category:'Original digital template pack',status:'Research',facts:'Includes original campaign screening, clip review and UGC planning templates.\nIncludes an experiment-log CSV header and deliverable checklist.',evidence:'Prepared original working draft downloadable in the Earn page. Listing and product terms are not yet approved.',rights:'Original text draft; does not include third-party media, trademarks or purchased assets. No claim of client use or sales.'}}
  ]
@@ -444,16 +591,44 @@ async function retireLegacySamples(e,u){
  const r=await write(e,"UPDATE records SET payload=json_set(payload,'$.status','Canceled','$.stage','Legacy graphic draft retired'),updated=? WHERE owner=? AND kind='job' AND id IN (SELECT value FROM json_each(?)) AND json_extract(payload,'$.status')='Queued' AND json_extract(payload,'$.format')='promo' AND json_extract(payload,'$.review_retry') IS NOT 1",clock(),u.id,JSON.stringify(ids));
  return changes(r);
 }
+async function saveEarnLead(req,e,u){
+ const x=await smallJSON(req,4500);
+ const key=str(x.key,80,true),source=[...opportunities,...programs].find(c=>c.id===key);
+ const id=await digest(u.id+':earn-lead:'+key),prior=await get(e,"SELECT * FROM records WHERE owner=? AND kind='earn_lead' AND id=?",u.id,id);
+ const previous=prior?JSON.parse(prior.payload):null;
+ const data=leadPayload(x,source||previous&&{id:key,name:previous.name,url:previous.source_url,category:previous.category},previous);
+ // Link a single lead to its deterministic private prospect (when available),
+ // without overwriting notes, rights, campaign status or previous approvals.
+ const plan=earnPlan().find(p=>p.key===key),entries=[];
+ if(plan){const linked=await digest(u.id+':earn-v1:'+key);data.linked_record_id=linked;data.linked_kind=plan.kind;
+  entries.push({id:linked,kind:plan.kind,payload:JSON.stringify(await normalize(e,u,plan.kind,plan.data))});
+ }
+ entries.push({id,kind:'earn_lead',payload:JSON.stringify(data)});
+ const encoded=JSON.stringify(entries),now=clock();
+ const result=await write(e,`INSERT INTO records(id,owner,kind,payload,created,updated)
+ SELECT json_extract(value,'$.id'),?,json_extract(value,'$.kind'),json_extract(value,'$.payload'),?,? FROM json_each(?)
+ WHERE (SELECT COUNT(*) FROM records WHERE owner=?) + (SELECT COUNT(*) FROM json_each(?) WHERE json_extract(value,'$.id') NOT IN (SELECT id FROM records WHERE owner=?))<=1000
+ ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated=excluded.updated WHERE records.owner=excluded.owner AND records.kind='earn_lead' AND excluded.kind='earn_lead'`,u.id,now,now,encoded,u.id,encoded,u.id);
+ if(!changes(result)&&!prior)fail('Record limit reached; existing pipeline left intact.',409);
+ const row=await get(e,"SELECT * FROM records WHERE owner=? AND kind='earn_lead' AND id=?",u.id,id);
+ if(!row||(!changes(result)&&prior&&JSON.stringify(data)!==prior.payload))fail('Record limit reached; existing pipeline left intact.',409);
+ return json({lead:record(row),created:!prior},prior?200:201);
+}
 async function earnRoute(req,e,u,parts){
  if(parts.length===1&&req.method==='GET'){
   const records=await all(e,"SELECT id,kind FROM records WHERE owner=? AND kind IN ('campaign','partner','product','job')",u.id),ids=new Set(records.map(r=>r.id));
   const seeded=await Promise.all([...earnPlan(),...earnPlan(true)].map(async p=>({key:p.key,id:await digest(u.id+':earn-v1:'+p.key),kind:p.kind})));
-  return json({checked_on:checkedOn,programs,opportunities,kit:{name:productKit.name,tagline:productKit.tagline,price_suggestion:productKit.priceSuggestion},saved:seeded.filter(p=>ids.has(p.id)).map(p=>p.key)})
+  const leads=(await all(e,"SELECT * FROM records WHERE owner=? AND kind='earn_lead' ORDER BY updated DESC LIMIT 1000",u.id)).map(record);
+  return json({checked_on:checkedOn,programs,opportunities,kit:{name:productKit.name,tagline:productKit.tagline,price_suggestion:productKit.priceSuggestion},saved:seeded.filter(p=>ids.has(p.id)).map(p=>p.key),leads})
  }
+ if(parts.length===2&&parts[1]==='lead'&&req.method==='POST')return saveEarnLead(req,e,u);
  if(parts.length===2&&parts[1]==='seed'&&req.method==='POST')return seedEarn(e,u,false);
  if(parts.length===2&&parts[1]==='samples'&&req.method==='POST')fail('Graphic portfolio generation retired. Create a video from original or authorized footage.',410);
  if(parts.length===2&&parts[1]==='retire-samples'&&req.method==='POST')return json({canceled:await retireLegacySamples(e,u)});
  if(parts.length===2&&parts[1]==='kit'&&req.method==='GET')return response(productKit.body,200,'text/markdown; charset=utf-8',{'content-disposition':'attachment; filename="creator-operations-kit.md"'});
+ if(parts.length===2&&parts[1]==='compare'&&req.method==='POST'){
+  const x=await smallJSON(req,1500),q=compareEarnings(x);if(!q)fail('Enter valid integer fees, qualifying views, production costs and minutes.');return json(q);
+ }
  if(parts.length===2&&parts[1]==='quote'&&req.method==='POST'){
   const x=await smallJSON(req,1500),q=quoteCampaign(x.campaign,x.platform,x.views,x.cost);if(!q)fail('Select an accepting snapshot, platform, and valid integer views and costs.');return json(q)
  }
@@ -556,6 +731,7 @@ async function recordsRoute(req,e,user,kind,id){
  if(req.method==='GET'&&id){const row=await get(e,'SELECT * FROM records WHERE id=? AND owner=? AND kind=?',id,user.id,kind);if(!row)fail('Not found.',404);return json(record(row))}
  if(req.method==='GET'&&!id)return json((await all(e,'SELECT * FROM records WHERE owner=? AND kind=? ORDER BY updated DESC LIMIT 500',user.id,kind)).map(record));
  if(req.method==='DELETE'&&id){
+  if(kind==='job'&&await get(e,"SELECT id FROM records WHERE id=? AND owner=? AND kind='job' AND (COALESCE(json_extract(payload,'$.local_count'),0)>0 OR COALESCE(json_array_length(payload,'$.media'),0)>0 OR COALESCE(json_array_length(payload,'$.outputs'),0)>0)",id,user.id))fail('Rendered drafts are retained in the Draft Library. Do not delete a completed job to free review storage.',409);
   const references={product:'product_id',affiliate:'affiliate_id',ugc:'ugc_id',post:'post_id',job:'job_id',deliverable:'deliverable_id'};
   if(references[kind]){const linked=await get(e,"SELECT id FROM records WHERE owner=? AND id!=? AND json_extract(payload,'$."+references[kind]+"')=? LIMIT 1",user.id,id,id);if(linked)fail('This item is linked to other records. Preserve it or change its status instead.',409);}
   const r=await write(e,'DELETE FROM records WHERE id=? AND owner=? AND kind=?'+(kind==='job'?" AND json_extract(payload,'$.status')!='Rendering'":''),id,user.id,kind);if(!changes(r))fail('Not found.',404);return json({ok:true})}
@@ -568,7 +744,7 @@ async function recordsRoute(req,e,user,kind,id){
   const r=await write(e,'INSERT INTO records SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM records WHERE owner=?)<1000',nid,user.id,kind,JSON.stringify(data),now,now,user.id);
   if(!changes(r))fail('Record limit reached.',409);return json({id:nid,kind,...data,created:now,updated:now},201)
  }
- if(id&&req.method==='PUT'){if(['product','affiliate'].includes(kind)){const prior=await ownedRecord(e,user,kind,id);data.catalog_key=prior.catalog_key||''}if(kind==='ledger'){const prior=await ownedRecord(e,user,'ledger',id);if(data.network.toLowerCase()!==(prior.network||'').toLowerCase()||data.transaction_id!==(prior.transaction_id||''))fail('Network and transaction ID are immutable. Delete/reimport only if correcting an ID.');data.network=data.network.toLowerCase()}const r=await write(e,'UPDATE records SET payload=?,updated=? WHERE id=? AND owner=? AND kind=?'+(kind==='job'?" AND json_extract(payload,'$.status') IN ('Queued','Failed','Canceled')":''),JSON.stringify(data),clock(),id,user.id,kind);if(!changes(r))fail('Not found.',404);return json({id,kind,...data})}
+ if(id&&req.method==='PUT'){if(kind==='job'&&await get(e,"SELECT id FROM records WHERE id=? AND owner=? AND kind='job' AND (COALESCE(json_extract(payload,'$.local_count'),0)>0 OR COALESCE(json_array_length(payload,'$.media'),0)>0 OR COALESCE(json_array_length(payload,'$.outputs'),0)>0)",id,user.id))fail('Use the Draft Library to edit saved clip copy or restore the exact export.',409);if(['product','affiliate'].includes(kind)){const prior=await ownedRecord(e,user,kind,id);data.catalog_key=prior.catalog_key||''}if(kind==='ledger'){const prior=await ownedRecord(e,user,'ledger',id);if(data.network.toLowerCase()!==(prior.network||'').toLowerCase()||data.transaction_id!==(prior.transaction_id||''))fail('Network and transaction ID are immutable. Delete/reimport only if correcting an ID.');data.network=data.network.toLowerCase()}const r=await write(e,'UPDATE records SET payload=?,updated=? WHERE id=? AND owner=? AND kind=?'+(kind==='job'?" AND json_extract(payload,'$.status') IN ('Queued','Failed','Canceled')":''),JSON.stringify(data),clock(),id,user.id,kind);if(!changes(r))fail('Not found.',404);return json({id,kind,...data})}
  fail('Not found.',404)
 }
 async function realVideo(req,e,u){
@@ -775,6 +951,15 @@ async function connectGoogle(req,e,user,op){
  }
  fail('Not found.',404)
 }
+// Derive campaign linkage from both current and legacy generated output records, never client claims.
+async function linkedCampaigns(e,user,asset){
+ const rows=await all(e,`SELECT DISTINCT json_extract(j.payload,'$.campaign_id') AS id,c.payload AS campaign
+ FROM records j LEFT JOIN records c ON c.id=json_extract(j.payload,'$.campaign_id') AND c.owner=j.owner AND c.kind='campaign'
+ WHERE j.kind='job' AND j.owner=? AND COALESCE(json_extract(j.payload,'$.campaign_id'),'')!=''
+ AND (EXISTS(SELECT 1 FROM json_each(j.payload,'$.media') m WHERE json_extract(m.value,'$.asset_id')=?)
+ OR EXISTS(SELECT 1 FROM json_each(j.payload,'$.outputs') o WHERE o.value=?))`,user.id,asset,asset);
+ return rows.map(row=>({...(row.campaign?JSON.parse(row.campaign):{status:'Unavailable'}),id:row.id}));
+}
 async function publishPrivate(req,e,user,id){
  if(!googleReady(e))fail('YouTube OAuth is not configured.',503);
  const link=await get(e,'SELECT * FROM oauth_links WHERE owner=? AND id=?',user.id,id);if(!link)fail('Not found.',404);
@@ -784,6 +969,7 @@ async function publishPrivate(req,e,user,id){
  const snippet=youtubeSnippet(title,description);
  // Legacy private publishing has no paid-placement field. Commercial
  // review assets must use the explicit reviewed-publish route instead.
+ if((await linkedCampaigns(e,user,a.id)).length)fail('Campaign videos must use Review & publish with the current campaign rules.');
  if(await get(e,"SELECT 1 AS found FROM records r JOIN json_each(r.payload,'$.media') m WHERE r.owner=? AND r.kind='job' AND json_extract(m.value,'$.asset_id')=? AND COALESCE(json_extract(m.value,'$.disclosure'),'')!='' LIMIT 1",user.id,a.id))fail('Commercial clips must use Review & publish with the required disclosure and paid-promotion setting.');
  const reviewed=await get(e,"SELECT id FROM records WHERE owner=? AND kind='publication' AND json_extract(payload,'$.channel')=? AND json_extract(payload,'$.asset_id')=?",user.id,link.channel,a.id);
  if(reviewed)fail('This video/account has an existing reviewed submission. Check publishing history.',409);
@@ -830,12 +1016,14 @@ async function publishReviewed(req,e,user,id){
  }
  const legacy=await get(e,'SELECT * FROM private_uploads WHERE owner=? AND channel=? AND asset=?',user.id,link.channel,asset.id);
  if(legacy)fail('This video already has an earlier upload attempt. Check YouTube Studio.',409);
+ const campaignRefs=campaignPublicationGate(await linkedCampaigns(e,user,asset.id),x.campaign_preapproval_ref);
+ if(campaignRefs.campaign_ids.length&&!x.paid_promotion)fail('Confirm the required campaign paid promotion disclosure.');
  const credential=await unseal(e,link),t=await googleToken(e,{refresh_token:credential.refresh_token,grant_type:'refresh_token'});
  const boundary='slop_'+token(),meta=JSON.stringify({snippet,status:{privacyStatus:x.privacy,selfDeclaredMadeForKids:x.made_for_kids},paidProductPlacementDetails:{hasPaidProductPlacement:x.paid_promotion}});
  const parts=[enc.encode('--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+meta+'\r\n--'+boundary+'\r\nContent-Type: '+asset.mime+'\r\n\r\n')];
  for(let n=0;n<Math.ceil(asset.size/CHUNK);n++){const c=await get(e,'SELECT data FROM chunks WHERE asset=? AND num=?',asset.id,n);if(!c)fail('Review video incomplete.',409);parts.push(new Uint8Array(c.data))}
  parts.push(enc.encode('\r\n--'+boundary+'--\r\n'));
- const now=clock(),data={title,description,asset_id:asset.id,channel:link.channel,account:link.title,provider:'youtube',status:'Sending',requested_privacy:x.privacy,privacy:'',upload_status:'',video_id:'',url:'',made_for_kids:x.made_for_kids,paid_promotion:x.paid_promotion};
+ const now=clock(),data={title,description,asset_id:asset.id,channel:link.channel,account:link.title,provider:'youtube',status:'Sending',requested_privacy:x.privacy,privacy:'',upload_status:'',video_id:'',url:'',made_for_kids:x.made_for_kids,paid_promotion:x.paid_promotion,...(campaignRefs.campaign_ids.length?campaignRefs:{})};
  const reserve=await write(e,`INSERT INTO records SELECT ?,?,'publication',?,?,? WHERE (SELECT COUNT(*) FROM records WHERE owner=?)<1000 AND ((SELECT COUNT(*) FROM private_uploads WHERE owner=? AND updated>?)+(SELECT COUNT(*) FROM records WHERE owner=? AND kind='publication' AND created>?))<10 AND NOT EXISTS(SELECT 1 FROM private_uploads WHERE owner=? AND channel=? AND asset=?) AND EXISTS(SELECT 1 FROM assets WHERE id=? AND owner=? AND state='ready') ON CONFLICT(id) DO NOTHING`,key,user.id,JSON.stringify(data),now,now,user.id,user.id,now-DAY,user.id,now-DAY,user.id,link.channel,asset.id,asset.id,user.id);
  if(!changes(reserve))fail('Duplicate submission or 10/day workspace review limit reached.',409);
  try{
@@ -944,6 +1132,8 @@ async function reserveRenderAsset(req,e,u){
  const name=str(x.name,180,true),mime=str(x.mime,100,true),size=integer(x.size,12,FILE_LIMIT),rights=str(x.rights,1800,true),fingerprint=str(x.fingerprint,64,true);
  if(!mimes.has(mime)||!(/^[a-f0-9]{64}$/.test(fingerprint))||x.authorized!==true)fail('Invalid render asset.');
  const id=await digest(u.id+':'+job+':'+name);
+ const target=await get(e,"SELECT json_extract(payload,'$.review_file') AS file FROM records WHERE id=? AND owner=? AND kind='job'",job,u.id);
+ if(target?.file&&target.file!==name)fail('Only the selected draft may be restored.',409);
  const existing=await get(e,'SELECT a.state,a.size,a.mime,r.fingerprint FROM assets a JOIN render_uploads r ON a.id=r.asset WHERE a.id=? AND a.owner=? AND r.job=?',id,u.id,job);
  if(existing){
   if(existing.size!==size||existing.mime!==mime||existing.fingerprint!==fingerprint)fail('A previous render of this file differs; local output kept.',409);
@@ -1021,7 +1211,7 @@ async function rendererAgent(req,e,path){
       const usable=await reclaimReviewStorage(e,u,Math.min(USER_LIMIT,Math.max(minimum,pending*FILE_LIMIT)),Math.max(1,pending));
       const current=await get(e,'SELECT updated FROM records WHERE id=? AND owner=?',waiting.id,u.id);
       if(usable.available<minimum||!usable.assetSlots||!current)return json({job:null});
-      const r=await write(e,`UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage','Automatic review sync','$.progress',0,'$.attempts',0,'$.review_retry',json('true'),'$.restore_archived',json('false'),'$.storage_wait_bytes',0,'$.required_renderer_version',MAX(COALESCE(json_extract(payload,'$.required_renderer_version'),0),?)),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE owner=? AND id=? AND updated=? AND json_extract(payload,'$.status')='Local ready' AND ${waitBytes}>0`,REVIEW_STORAGE_VERSION,clock(),u.id,waiting.id,current.updated);
+      const r=await write(e,`UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage','Automatic review sync','$.progress',0,'$.attempts',0,'$.review_retry',json('true'),'$.restore_archived',json('false'),'$.storage_wait_bytes',0,'$.required_renderer_version',MAX(COALESCE(json_extract(payload,'$.required_renderer_version'),0),?)),'$.agent_claim','$.agent_receipt','$.agent_finish_hash','$.review_file'),updated=? WHERE owner=? AND id=? AND updated=? AND json_extract(payload,'$.status')='Local ready' AND ${waitBytes}>0`,REVIEW_STORAGE_VERSION,clock(),u.id,waiting.id,current.updated);
       if(changes(r))job=await get(e,'SELECT * FROM records WHERE owner=? AND id=?',u.id,waiting.id);
      }
     }
@@ -1034,7 +1224,7 @@ async function rendererAgent(req,e,path){
    if(!changes(r[0]))return json({job:null});
    job=await get(e,'SELECT * FROM records WHERE id=? AND owner=?',job.id,u.id);
   }
-  const j=record(job),a=j.source_id?await get(e,"SELECT * FROM assets WHERE id=? AND owner=? AND state='ready'",j.source_id,u.id):null;
+  const j=record(job);delete j.draft_edits;delete j.draft_thumbnails;const a=j.source_id?await get(e,"SELECT * FROM assets WHERE id=? AND owner=? AND state='ready'",j.source_id,u.id):null;
   const photo=j.product_asset_id?await get(e,"SELECT * FROM assets WHERE id=? AND owner=? AND state='ready' AND mime LIKE 'image/%'",j.product_asset_id,u.id):null;
   const storage=await storageSnapshot(e,u);
   let review_ready=[];
@@ -1045,7 +1235,7 @@ async function rendererAgent(req,e,path){
   return json({job:j,claim,review_ready,source:a?publicAsset(a):null,photo:photo?publicAsset(photo):null,storage:{...storage,policy:'published-review-copies'}})
  }
  if(parts[0]==='finish'&&req.method==='POST'){
-  const x=await smallJSON(req,125000),id=str(x.job_id,64,true),claim=str(x.claim,64,true);let status=x.status;
+  const x=await smallJSON(req,250000),id=str(x.job_id,64,true),claim=str(x.claim,64,true);let status=x.status;
   if(!['Ready','Local ready','Failed'].includes(status))fail('Invalid status.');
   const hash=await digest(claim),finishHash=await digest(JSON.stringify(x));
   const row=await get(e,"SELECT payload FROM records WHERE id=? AND owner=? AND kind='job'",id,u.id);
@@ -1084,15 +1274,31 @@ async function rendererAgent(req,e,path){
      const old=previous[i];
      if(old.asset_id&&priorSet.has(old.asset_id)&&m.asset_id!==old.asset_id)fail('Existing review identity changed.',409);
      if(old.archived_asset_id&&m.asset_id&&m.asset_id!==old.archived_asset_id)fail('Restored archive identity changed.',409);
+     if(current.review_file&&old.file!==current.review_file&&m.asset_id!==(priorSet.has(old.asset_id)?old.asset_id:''))fail('Only the selected draft may change availability.',409);
      return {...old,asset_id:m.asset_id,rendition:m.asset_id?m.rendition:''};
     });
+    if(current.review_file){
+     for(const m of metadata)if(m.asset_id&&!priorSet.has(m.asset_id)){
+      const expected=await digest(u.id+':'+id+':'+m.file);
+      if(m.file!==current.review_file||m.asset_id!==expected||!await get(e,"SELECT 1 AS ok FROM render_uploads WHERE owner=? AND job=? AND asset=?",u.id,id,m.asset_id))fail('Restored draft identity changed.',409);
+     }
+    }
     if(status==='Ready'&&metadata.some(m=>!m.asset_id&&!m.archived_asset_id))fail('Some review copies are still unavailable.',409);
    }
   }
   const storageWait=local_count>0&&export_fingerprint&&current.export_mode==='Cloud and local'&&status==='Local ready'&&x.status!=='Failed'&&metadata.some(m=>!m.asset_id&&!m.archived_asset_id)&&Number.isSafeInteger(x.storage_wait_bytes)&&x.storage_wait_bytes>0&&x.storage_wait_bytes<=FILE_LIMIT?x.storage_wait_bytes:0;
+  const waitAfter=storageWait||((current.review_file&&x.status!=='Failed'&&status==='Local ready'&&metadata.some(m=>!m.asset_id&&!m.archived_asset_id))?Math.max(0,Number(current.storage_wait_bytes)||0):0);
+  const thumbs=current.review_retry===true?{...(current.draft_thumbnails||{})}:{};
+  if(x.thumbnails!==undefined){
+   if(!Array.isArray(x.thumbnails)||x.thumbnails.length>25)fail('Invalid draft thumbnails.');
+   for(const item of x.thumbnails){
+    if(!item||!Number.isInteger(item.index)||item.index<0||item.index>=metadata.length||!draftFile(metadata[item.index])||current.review_file&&metadata[item.index].file!==current.review_file)fail('Thumbnail does not match draft.');
+    const jpeg=thumbnail(item.jpeg);if(!jpeg)fail('Invalid JPEG thumbnail.');thumbs[item.index]=jpeg;
+   }
+  }
   const timing=processingTiming(current.review_retry===true?current.processing_ms:x.processing_ms);
   const sourceTitle=current.youtube_url&&status!=='Failed'&&x.source_title?str(x.source_title,160):current.title;
-  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.title',?,'$.status',?,'$.outputs',json(?),'$.failure',?,'$.local_count',?,'$.export_folder',?,'$.export_fingerprint',?,'$.media',json(?),'$.agent_receipt',?,'$.agent_finish_hash',?,'$.stage',?,'$.progress',?,'$.processing_ms',json(?),'$.storage_wait_bytes',?), '$.agent_claim','$.review_retry','$.restore_archived'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status')='Rendering' AND json_extract(payload,'$.agent_claim')=?",sourceTitle,status,JSON.stringify(outputs),str(x.failure||'',1000),local_count,export_folder,export_fingerprint,JSON.stringify(metadata),hash,finishHash,status==='Ready'&&!outputs.length?'Published copies archived':status,status==='Failed'?0:100,JSON.stringify(timing),storageWait,clock(),id,u.id,hash);
+  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.title',?,'$.status',?,'$.outputs',json(?),'$.failure',?,'$.local_count',?,'$.export_folder',?,'$.export_fingerprint',?,'$.media',json(?),'$.agent_receipt',?,'$.agent_finish_hash',?,'$.stage',?,'$.progress',?,'$.processing_ms',json(?),'$.storage_wait_bytes',?,'$.draft_thumbnails',json(?)), '$.agent_claim','$.review_retry','$.restore_archived','$.review_file'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status')='Rendering' AND json_extract(payload,'$.agent_claim')=?",sourceTitle,status,JSON.stringify(outputs),str(x.failure||'',1000),local_count,export_folder,export_fingerprint,JSON.stringify(metadata),hash,finishHash,status==='Ready'&&!outputs.length?'Published copies archived':status,status==='Failed'?0:100,JSON.stringify(timing),waitAfter,JSON.stringify(thumbs),clock(),id,u.id,hash);
   if(!changes(r))fail('Job was changed; output not assigned.',409);
   if(export_fingerprint&&local_count&&x.status!=='Failed')await write(e,`DELETE FROM assets WHERE owner=? AND state='uploading' AND id IN (SELECT asset FROM render_uploads WHERE job=? AND owner=?) AND EXISTS(SELECT 1 FROM records WHERE owner=? AND id=? AND json_extract(payload,'$.agent_receipt')=? AND json_extract(payload,'$.status') IN ('Ready','Local ready'))`,u.id,id,u.id,u.id,id,hash);
   await write(e,'DELETE FROM agent_claims WHERE job=? AND owner=? AND hash=?',id,u.id,hash);return json({ok:true})
@@ -1137,6 +1343,7 @@ async function api(req,e,u,path){
  if(parts[0]==='real-video'&&req.method==='POST')return realVideo(req,e,u);
  if(parts[0]==='url-clips'&&req.method==='POST')return queueURL(req,e,u);
  if(parts[0]==='review-catalog'&&req.method==='GET')return reviewCatalog(e,u);
+ if(parts[0]==='drafts')return draftRoute(req,e,u,parts);
  if(parts[0]==='earn')return earnRoute(req,e,u,parts);
  if(parts[0]==='upload-tracker'){
   if(parts.length===1&&req.method==='GET')return json(await uploadTracking(e,u));
@@ -1148,7 +1355,7 @@ async function api(req,e,u,path){
   if(parts[1]&&['PUT','POST'].includes(req.method)&&await get(e,'SELECT asset FROM render_uploads WHERE asset=? AND owner=?',parts[1],u.id))fail('This upload is managed by the renderer.',409);
   return uploadRoute(req,e,u,parts.slice(1))
  }
- if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_16.cmd"'});
+ if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_17.cmd"'});
  if(parts[0]==='renderer'){
   if(req.method==='GET')return json(await deviceState(e,u));
   if(req.method==='DELETE'){await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,'DELETE FROM renderer_state WHERE owner=?',u.id),statement(e,'UPDATE agent_claims SET created=0 WHERE owner=?',u.id)]);return json({ok:true})}

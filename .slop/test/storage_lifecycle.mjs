@@ -15,6 +15,7 @@ function fixtureAsset(e,id,owner,size,name='clip.mp4'){
  e.sql.prepare("INSERT INTO assets VALUES(?,?,?,'video/mp4',?,'Original fixture','ready',?)").run(id,owner,name,size,old());
  e.sql.prepare('INSERT INTO chunks VALUES(?,?,?)').run(id,0,new Uint8Array(12));
 }
+function extraProtected(e){for(const [i,n] of [16,16,16,8].entries())fixtureAsset(e,'v17-protected-'+i,'owner',n*MB);}
 function fixtureJob(e,{owner='owner',key,file='clip.mp4',size=5*MB,proof=true,receipt='',recent=false,pending=false,missing=false,pin=false}){
  const id=hash('job-'+key),asset=hash(owner+':'+id+':'+file),timestamp=old();
  const media=[{asset_id:asset,title:'Original title '+key,file,caption:'Original caption',duration:25,rendition:'Original render'}];
@@ -42,12 +43,12 @@ test('Pressure archives only eligible published generated cloud copies; history 
  const pending=fixtureJob(e,{key:'uncertain',receipt:'yes',pending:true});
  const pin=fixtureJob(e,{key:'draft-ref',receipt:'yes',pin:true});
  const recent=fixtureJob(e,{key:'just-published',receipt:'yes',recent:true});
- const manual='manual-upload';fixtureAsset(e,manual,'owner',5*MB);
+ const manual='manual-upload';fixtureAsset(e,manual,'owner',5*MB);extraProtected(e);
  e.sql.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run('partner','Partner','member','partner-hash',old(),0);
  const partner=fixtureJob(e,{owner:'partner',key:'other-owner',size:10*MB,receipt:'yes'});
- // Owner 40 MiB, partner 10 MiB. The only safe eviction is the 10 MiB
+ // Owner 96 MiB, partner 10 MiB. The only safe eviction is the 10 MiB
  // generated review copy already accepted by the provider.
- const status=await json(await call(e,'me',{cookie}));assert.equal(status.storage.used,40*MB);assert.equal(status.storage.reclaimable,10*MB);
+ const status=await json(await call(e,'me',{cookie}));assert.equal(status.storage.used,96*MB);assert.equal(status.storage.reclaimable,10*MB);
  const active=hash('incoming');
  e.sql.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(active,'owner','job',JSON.stringify({title:'New render',format:'promo',status:'Queued',export_mode:'Cloud and local'}),Date.now(),Date.now());
  const claim=await json(await call(e,'agent/next',{method:'POST',headers,body:{renderer_version:16}}));
@@ -67,7 +68,7 @@ test('Pressure archives only eligible published generated cloud copies; history 
 test('A completed job reclaims its posted copy and automatically syncs remaining local drafts, then explicitly restores archive by original ID',async()=>{
  const e=env(),{cookie,headers}=await auth(e);
  const original=fixtureJob(e,{key:'partly-synced',size:10*MB,receipt:'yes',missing:true});
- fixtureAsset(e,'protected-one','owner',15*MB);fixtureAsset(e,'protected-two','owner',15*MB);
+ fixtureAsset(e,'protected-one','owner',15*MB);fixtureAsset(e,'protected-two','owner',15*MB);extraProtected(e);
  assert.equal((await json(await call(e,'agent/next',{method:'POST',headers,body:{renderer_version:15}}))).job,null);
  const claim=await json(await call(e,'agent/next',{method:'POST',headers,body:{renderer_version:16}}));
  assert.equal(claim.job.id,original.id);assert.equal(claim.job.review_retry,true);assert.equal(claim.job.restore_archived,false);assert.equal(claim.job.media[0].archived_asset_id,original.asset);
@@ -101,7 +102,7 @@ test('Automatic restoration skips oversized oldest draft in favor of a smaller v
  const small={...newer.payload,failure:'Private storage could not fit 1 output(s). Local master retained.'};delete small.storage_wait_bytes;
  e.sql.prepare('UPDATE records SET payload=?,created=? WHERE id=?').run(JSON.stringify(large),old()-10000,older.id);
  e.sql.prepare('UPDATE records SET payload=? WHERE id=?').run(JSON.stringify(small),newer.id);
- fixtureAsset(e,'protected','owner',8*MB);
+ fixtureAsset(e,'protected','owner',8*MB);extraProtected(e);
  const response=await json(await call(e,'agent/next',{method:'POST',headers,body:{renderer_version:16}}));
  assert.equal(response.job.id,newer.id);assert.equal(response.job.review_retry,true);assert.equal(job(e,older.id).status,'Local ready');
 });
