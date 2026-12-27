@@ -106,7 +106,7 @@ class SketchTests(unittest.TestCase):
    job={'title':'Original staged advert fixture','format':'clip','source':'cutaway.mp4','caption_mode':'Provided SRT','captions_srt':'cutaway.srt','rights':{'basis':'owned','commercial_use':True,'evidence':'Original generated color scene and authored captions'},'monetization':'none','clip_profile':'YouTube Shorts','clip_strategy':'Comedy first','clip_seconds':120,'max_clips':1,'crop':'Adaptive scene','caption_style':'Native','retain_audio':False}
    jid=slop.do_render(job,root,root/'exports');folder=root/'exports'/jid
    m=json.loads((folder/'render_manifest.json').read_text())['video_outputs'][0]
-   self.assertEqual(m['editorial_version'],21);self.assertIn('ad_style_bit',m['quality_flags'])
+   self.assertEqual(m['editorial_version'],22);self.assertIn('ad_style_bit',m['quality_flags'])
    self.assertTrue(m['shot_plan'] and all(s['mode']=='context' for s in m['shot_plan']))
    self.assertGreaterEqual(m['source_end'],60);self.assertLessEqual(m['source_start'],13)
    self.assertIn('Terms and conditions', (folder/'clip-01.srt').read_text())

@@ -313,13 +313,27 @@ def select(duration,target,count,cues,islands=(),focus_at=None):
     # Transcript-first candidates work without the optional visual pass.
     # Search the next actual return/closure within the cap, never a random
     # fixed-duration endpoint after an ad keyword.
+    active_until=-1.
     for e in ev:
-        if e.kind!='intro':continue
+        if e.kind!='intro' or e.start<active_until-1e-6:continue
         a=e.start
         rows=nearby(a,min(duration,a+target))
-        exits=[x for x in rows if x.kind=='return' and x.start>=e.end+5]
-        if exits:
-            x=exits[0];candidate(a,x.start,False,'explicit return to the main video',x,True)
+        # A 'that was the commercial' or 'and we're back' line can
+        # itself be a joke inside a staged advertisement. Prefer an
+        # actual return to the host/program; short apparent endings are
+        # not usable when the performance continues to a later return.
+        later=nearby(a,min(duration,a+max(target,360.)))
+        exits=[x for x in later if x.kind=='return' and x.start>=e.end+5]
+        definite=[x for x in exits if not any(CHAPTER.search(clean[j][2]) for j in range(e.last+1,x.first)) and re.search(r"\b(?:back to|return to|welcome back to) (?:the |our |today'?s )?(?:show|podcast|video|conversation|episode|game|stream|story|discussion|interview|studio|desk)\b",x.text,re.I)]
+        if definite:
+            x=definite[0];active_until=x.start
+            # "That was our fake commercial" immediately before a true
+            # transition is part of the bit, and all follow-ups are kept.
+            candidate(a,x.start,False,'explicit return to the main video',x,True)
+            continue
+        soft=[x for x in exits if x.start<=a+target and not any(z.kind in ('intro','pitch','performance') and x.end+.1<z.start<min(x.end+15,a+max(target,360.)) for z in later)]
+        if soft:
+            x=soft[-1];active_until=x.end;candidate(a,x.start,False,'transcript closing or return candidate',x,True)
             continue
         explicit=any(x.kind=='parody' for x in rows)
         if explicit:

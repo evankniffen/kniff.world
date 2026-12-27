@@ -14,6 +14,8 @@ python test/story_arc_v18.py
 python test/context_v19.py
 python test/adaptive_v20.py
 python test/sketches_v21.py
+python test/segment_context_v22.py
+python test/segment_render_v22.py
 python test/discovery_v16.py
 python test/comedy_render_v15.py
 python test/story_arc_render_v18.py

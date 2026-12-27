@@ -49,7 +49,7 @@ def asset(base,p):
     if not a.is_file(): raise ValueError(f"Missing asset: {a}")
     return a
 def digest(j,base,verified_source=None):
-    version=('slop-v21-comedy' if j.get('clip_strategy')=='Comedy first' else 'slop-v14') if j['format']=='clip' else 'slop-v6'
+    version=('slop-v22-comedy' if j.get('clip_strategy')=='Comedy first' else 'slop-v14') if j['format']=='clip' else 'slop-v6'
     h=hashlib.sha256(((version+('-local:' if verified_source else ':'))+json.dumps(j,sort_keys=True,ensure_ascii=False)).encode())
     paths=[]
     if j['format']=='clip':
@@ -318,11 +318,11 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
                 if strategy=='Comedy first' and j.get('selection','Highlights')=='Highlights':
                     update('Detecting complete sketches and visual style changes',30)
                     islands=sketches.inspect(src,left,right-left,min(length,right-left),lambda:update('Detecting complete sketches and visual style changes',30),verified_source)
-                    update('Ranking whole sketches and dialogue across the source',33)
+                    update('Tracing full segments, setup and follow-up jokes',33)
                 windows=selector(right-left,min(length,right-left),count,shifted,j.get('selection','Highlights'),profile,strategy=strategy,focus_at=float(j['focus_at'])-left if j.get('focus_at') else None,visual_islands=islands)
             else:
                 windows=selector(right-left,min(length,right-left),count,shifted,j.get('selection','Highlights'),profile,strategy='Best moments' if strategy=='Comedy first' else strategy)
-            if not windows:raise ValueError('No timed passage fits the available source and maximum duration. Check the source or extend the search range.' if strategy=='Comedy first' else 'No complete standalone bit or story fits. Increase the maximum clip length or widen the search range; incomplete punchlines are intentionally skipped.')
+            if not windows:raise ValueError('No complete candidate fits this time range. Try the 3-minute maximum or widen the source range; a known longer segment is not cut mid-bit.' if strategy=='Comedy first' else 'No complete standalone bit or story fits. Increase the maximum clip length or widen the search range; incomplete punchlines are intentionally skipped.')
             metrics['select']=ms(select_started)
             render_started=time.monotonic()
             for i,choice in enumerate(windows):
@@ -347,14 +347,16 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
                 burned,framing_reason=clipper.render(src,p,start,length,clip_cues,render_job,lambda:update(stage,progress))
                 notes='{} captions; {}; {}'.format(j.get('caption_style','Native'),framing_reason,'original grade preserved' if sketch else 'no HDR grade' if hdr else 'restrained profile grade')
                 if comic:notes+='; original joke timing preserved; no early punchline reveal with word-timed captions'
-                if choice.beat_timeline:notes+='; sustained multi-beat source arc'
+                if len(choice.beat_timeline)>=2:notes+='; multiple detected source beats retained'
+                if 'whole_segment_candidate' in choice.quality_flags:notes+='; full detected segment and surrounding context retained'
+                if 'segment_ending_unverified' in choice.quality_flags:notes+='; review the segment ending'
                 if sketch:notes+='; preserve the complete edited scene, source graphic layout and original color treatment'
                 # Longer Shorts can face platform copyright restrictions: no added music.
                 if profile=='YouTube Shorts' and length>60:notes+='; verify all source audio rights for over-one-minute Shorts'
                 if profile=='Snapchat Spotlight' and length<30:notes+='; under 30 s — below Spotlight monetization duration'
                 if profile=='TikTok' and length<60:notes+='; under 1 minute — discovery edit, below Creator Rewards duration'
                 # Explicit hook remains an author-provided overlay; automatic hook is exact source speech.
-                editorial={'editorial_version':21,'clip_profile':profile,'clip_strategy':strategy,'hook':hook,'edit_notes':notes,
+                editorial={'editorial_version':22,'clip_profile':profile,'clip_strategy':strategy,'hook':hook,'edit_notes':notes,
                            'source_start':round(start,3),'source_end':round(start+length,3),
                            'boundary_confidence':getattr(choice,'boundary_confidence',None),
                            'quality_flags':list(dict.fromkeys([*getattr(choice,'quality_flags',()),*copy_flags]))[:8],

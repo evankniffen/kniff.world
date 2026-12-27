@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory() as d:
     m=json.loads((folder/'render_manifest.json').read_text())['video_outputs']
     assert len(m)==1,m
     clip=m[0]
-    assert clip['editorial_version']==21 and 60<=clip['duration']<=90,clip
+    assert clip['editorial_version']==22 and 60<=clip['duration']<=90,clip
     assert clip['source_start']<=.15 and clip['source_end']>=71.6 and clip['source_end']<73,clip
     assert sum(b['kind']=='comic' for b in clip['beat_timeline'])>=2,clip
     assert sum(b['kind']=='content' for b in clip['beat_timeline'])>=1,clip

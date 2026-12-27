@@ -12,6 +12,7 @@ from collections import defaultdict
 from dataclasses import replace
 import adaptive_story
 import sketches
+import segment_context
 import comedy as c
 import highlights as h
 
@@ -80,35 +81,44 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
     legacy='Best moments' if strict else strategy
     if strategy not in ('Best moments','More clips','Comedy first'):raise ValueError('Unknown clipping strategy.')
     def focused(q):return focus_at is None or q.start<=focus_at<=q.start+q.length
+    def finish_comedy(ordinary):
+        cap=min(180.,target,duration)
+        # Reserve extra candidates; the boundary pass can discard an
+        # overlong known segment in favor of a different full bit.
+        base=merge_sketches(ordinary,min(20,count*2))
+        if len(base)<min(20,count*2):
+            base=adaptive_story.select(duration,cap,min(20,count*2) if cues else count,cues,base,focus_at)
+        return segment_context.Context(duration,cap,cues,visual_islands).finish(base,count,focus_at)
+
     # Genuine completed sketches have their own lane. The old conversational
     # detector treats sponsor vocabulary as a hard stop; don't let that
     # discard a staged parody or a performance contained inside an edit.
     sketch_pool=sketches.select(duration,min(180.,target,duration),count,cues,visual_islands,focus_at) if strict and mode=='Highlights' else []
-    def merge_sketches(ordinary):
+    def merge_sketches(ordinary,limit=count):
         high=[q for q in sketch_pool if q.score>=87]
         low=[q for q in sketch_pool if q.score<87]
         best=sorted(high,key=lambda q:(-q.score,-q.length,q.start))
         for q in sorted(ordinary,key=lambda q:(-(q.score or 0),-q.length,q.start))+low:
-            if len(best)>=count:break
+            if len(best)>=limit:break
             if not any(_overlap(q,s) for s in best):best.append(q)
-        return sorted(best[:count],key=lambda q:q.start)
+        return sorted(best[:limit],key=lambda q:q.start)
     if mode!='Highlights' or target<MIN_LONG or duration<MIN_LONG:
         if strict and mode=='Highlights':
             raw,_=c.select(duration,min(target,duration),count,cues,mode,profile,legacy,analysis=True)
             strong=_dedup_candidates([q for q,b in raw if focused(q) and b.score>=82 and ('reaction' in b.evidence or 'riddle' in b.evidence or 'audible' in b.evidence)],count)
-            return adaptive_story.select(duration,min(target,duration),count,cues,merge_sketches(strong),focus_at)
+            return finish_comedy(strong)
         return [q for q in c.select(duration,min(target,duration),count,cues,mode,profile,legacy) if focused(q)]
     target=min(180.,target,duration)
     preferred=min(106.,max(60.,target*.82),target)
     minimum=min(target,max(43.,min(60.,target*.84)))
     clean=h.normalize_cues(cues,duration)
     if not clean:
-        if strict:return adaptive_story.select(duration,target,count,cues,merge_sketches([]),focus_at)
+        if strict:return finish_comedy([])
         return [replace(q,quality_flags=tuple(dict.fromkeys(('no_transcript','review_required',*q.quality_flags))))
                 for q in h.sequential(duration,target,count)]
     spoken,reactions=c._clean_reactions(clean)
     units=h.sentences(spoken,duration)
-    if not units:return adaptive_story.select(duration,target,count,cues,merge_sketches([]),focus_at) if strict else []
+    if not units:return finish_comedy([]) if strict else []
     features=[h._features(u) for u in units]
     stories=[h._story_unit(f) for f in features]
     roots=[s.anchors for s in stories]
@@ -414,7 +424,7 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
     if strict:
         # Preserve high-confidence clips, then fill requested review slots
         # with ranked complete source passages instead of rejecting the video.
-        return adaptive_story.select(duration,target,count,cues,merge_sketches(long),focus_at)
+        return finish_comedy(long)
     if long:return long
     if focus_at is not None:return []
     # One deliberate shorter exception, not a batch of unrelated fragments.

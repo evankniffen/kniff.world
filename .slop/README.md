@@ -2,6 +2,14 @@
 
 An isolated, no-dependency Cloudflare Worker application intended for `https://kniff.world/slop`. All records and media are server-side. This folder is not a GitHub Pages application; **do not copy the UI to the static site or embed a gate password in JavaScript**. No existing site content, links, theme, or navigation need to change.
 
+## V22: full segment continuity and multiple comic beats
+
+- Comedy & context quick creation defaults to a 180-second maximum, not a fixed duration. A natural full sketch can be shorter. The extra time is for preceding prompts, successive jokes, reactions, callbacks and final resolution, not padding.
+- The segment continuity pass uses topic boundaries, connected cue vocabulary, question/response turns, explicit source returns, closing statements and V21 visual islands. Known complete regions must fit entirely: an overlength detected bit is skipped in favor of another independent candidate. With no reliable segment boundary, the ranked review fallback explicitly flags the ending as unverified.
+- Explicit staged signoffs such as "that was our fake commercial" do not terminate a performance with a later detected return. Distinct source reaction cues and previous detected comic/content beats are re-timed to the complete excerpt. No claim that every reaction represents a joke or guarantees audience retention.
+- Focused re-cut searches up to 180 seconds before and after the original clip, retaining its selected moment. New editorial jobs and explicit editorial retries require renderer V22. Install `SLOP_Update_22.cmd` once; prior drafts, publications and account links remain intact.
+- The original synthetic fixtures recover a 144-second story with seven distinct reaction/comic cues, a 139-second staged commercial with a false sign-off and final follow-ups, and reject partial excerpts from a known overlength story. These are structural tests, not audience data.
+
 ## V21: complete sketches and edited comedy inserts
 
 - Comedy & context first identifies self-contained performances, parody advertisements, character bits and edited cutaways before ordinary dialogue highlights. The transcript is inspected for introductions, performance turns, closing lines and return-to-host cues. The optional bounded keyframe pass looks for an A→B→A change in the source video's actual visual style.
