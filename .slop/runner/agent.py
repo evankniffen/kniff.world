@@ -4,7 +4,7 @@ import argparse, getpass, json, os, pathlib, re, tempfile, time, urllib.request,
 from slop import do_render, load
 from source_cache import SessionSourceCache
 from transcript_store import TranscriptStore
-RENDERER_VERSION=19
+RENDERER_VERSION=20
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 class APIError(RuntimeError):

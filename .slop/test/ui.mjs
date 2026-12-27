@@ -77,7 +77,7 @@ globalThis.fetch=async(url,opts={})=>{calls.push(url);if(url.endsWith('/workspac
  throw Error('Unexpected request: '+url)};
 try{
  runInThisContext(process.env.SLOP_UI_SOURCE==='1'?source:clientScript);await new Promise(setImmediate);
- assert.match(el.innerHTML,/Renderer online/);assert.doesNotMatch(el.innerHTML,/data-form="quick-url"/);assert.match(el.innerHTML,/SLOP_Update_19.cmd/);assert.match(el.innerHTML,/Encoding clip 1\/2/);assert.match(el.innerHTML,/51%/);assert.match(el.innerHTML,/&lt;script&gt;footage/);assert.doesNotMatch(el.innerHTML,/<script>footage/);
+ assert.match(el.innerHTML,/Renderer online/);assert.doesNotMatch(el.innerHTML,/data-form="quick-url"/);assert.match(el.innerHTML,/SLOP_Update_20.cmd/);assert.match(el.innerHTML,/Encoding clip 1\/2/);assert.match(el.innerHTML,/51%/);assert.match(el.innerHTML,/&lt;script&gt;footage/);assert.doesNotMatch(el.innerHTML,/<script>footage/);
  const click=async(action,id,kind)=>handlers.click({target:{closest:()=>({dataset:{action,id,kind},disabled:false})}});
  await click('url-clips');assert.match(mc.innerHTML,/Clip a YouTube link/);assert.match(mc.innerHTML,/name="url"/);assert.match(mc.innerHTML,/Generate clips/);assert.match(mc.innerHTML,/name="clip_profile"/);assert.match(mc.innerHTML,/name="clip_strategy"/);assert.match(mc.innerHTML,/Best moments/);assert.match(mc.innerHTML,/Adaptive scene/);assert.match(mc.innerHTML,/Snapchat Spotlight/);const length={value:35},hint={textContent:''},style={value:'Bold'};handlers.change({target:{name:'clip_profile',value:'TikTok',closest:()=>({querySelector:k=>({'[name=clip_seconds]':length,'[data-profile-help]':hint,'[name=caption_style]':style}[k])})}});assert.equal(length.value,25);assert.equal(style.value,'Native');assert.match(hint.textContent,/Creator Rewards/);modal.close();
  await click('recut','b'.repeat(64));assert.match(mc.innerHTML,/Re-cut source/);assert.match(mc.innerHTML,/Generate new edit/);modal.close();
@@ -179,9 +179,9 @@ try{
  // The next URL draft is not replaced during background polling or table
  // filters. Previously published, archived copies remain distinct from
  // pending/unposted copies; restoration requires an explicit user action.
- fixture.me.role='owner';fixture.device.renderer_version=19;await click('go','job');await click('refresh');
+ fixture.me.role='owner';fixture.device.renderer_version=20;await click('go','job');await click('refresh');
  assert.match(el.innerHTML,/data-form="quick-url"/);assert.match(el.innerHTML,/Generate clips/);
- assert.match(el.innerHTML,/no unauthorized music/);assert.doesNotMatch(el.innerHTML,/V19 update required/);
+ assert.match(el.innerHTML,/no unauthorized music/);assert.doesNotMatch(el.innerHTML,/V20 update required/);
  const quickSubmit=async(url)=>{
   const original=globalThis.FormData;globalThis.FormData=class{get(key){return key==='url'?url:null}};
   const button={disabled:false},error={textContent:''};
@@ -205,7 +205,7 @@ try{
  assert.match(elements['flow-status'].innerHTML,/1 clip ready for review/);
  assert.match(elements['flow-status'].innerHTML,/data-action="review-publish" data-id="quick-queued-job"/);
  assert.ok(el.innerHTML.includes(next));assert.equal(published.length,3,'Generating and polling cannot publish');
- catalog.items.push({asset:asset('clip-new','quick.mp4'),metadata:{title:'New clip',post_caption:'New #caption',editorial_version:19,score:95,boundary_confidence:95,duration:72,beat_timeline:[{kind:'comic',at:16},{kind:'content',at:29},{kind:'comic',at:50}]},job_id:quickId,generated:true});
+ catalog.items.push({asset:asset('clip-new','quick.mp4'),metadata:{title:'New clip',post_caption:'New #caption',editorial_version:20,score:95,boundary_confidence:95,duration:72,beat_timeline:[{kind:'comic',at:16},{kind:'content',at:29},{kind:'comic',at:50}]},job_id:quickId,generated:true});
  catalog.remaining=2;await click('review-publish',quickId);
  assert.match(mc.innerHTML,/New clip/);assert.match(mc.innerHTML,/2 comic cues · 1 content cues/);assert.doesNotMatch(mc.innerHTML,/Clip &lt;A&gt;/);
  assert.match(mc.innerHTML,/review-submit[^>]+disabled/);

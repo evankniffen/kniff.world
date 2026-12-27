@@ -303,7 +303,7 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
             clip_rows=[]
             left=float(j.get('trim_start') or 0);right=min(duration,float(j.get('trim_end') or duration))
             if not (0<=left<right<=duration) or right-left<min(3,duration):raise ValueError('Invalid trim window.')
-            update('Finding sustained stories and multiple payoffs',30)
+            update('Ranking complete passages across the full source',30)
             # A requested trim window is a search range, not an instruction to
             # hard-cut a word. Exclude speech crossing either edge before
             # constructing a relative timeline; keep the original cue times.
@@ -317,7 +317,7 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
                 windows=selector(right-left,min(length,right-left),count,shifted,j.get('selection','Highlights'),profile,strategy=strategy,focus_at=float(j['focus_at'])-left if j.get('focus_at') else None)
             else:
                 windows=selector(right-left,min(length,right-left),count,shifted,j.get('selection','Highlights'),profile,strategy='Best moments' if strategy=='Comedy first' else strategy)
-            if not windows:raise ValueError('No sustained comedy sequence with enough preceding context and multiple supported beats was found. Try a longer maximum or Balanced stories for genuine non-comedy content.' if strategy=='Comedy first' else 'No complete standalone bit or story fits. Increase the maximum clip length or widen the search range; incomplete punchlines are intentionally skipped.')
+            if not windows:raise ValueError('No timed passage fits the available source and maximum duration. Check the source or extend the search range.' if strategy=='Comedy first' else 'No complete standalone bit or story fits. Increase the maximum clip length or widen the search range; incomplete punchlines are intentionally skipped.')
             metrics['select']=ms(select_started)
             render_started=time.monotonic()
             for i,choice in enumerate(windows):
@@ -347,7 +347,7 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
                 if profile=='Snapchat Spotlight' and length<30:notes+='; under 30 s — below Spotlight monetization duration'
                 if profile=='TikTok' and length<60:notes+='; under 1 minute — discovery edit, below Creator Rewards duration'
                 # Explicit hook remains an author-provided overlay; automatic hook is exact source speech.
-                editorial={'editorial_version':19,'clip_profile':profile,'clip_strategy':strategy,'hook':hook,'edit_notes':notes,
+                editorial={'editorial_version':20,'clip_profile':profile,'clip_strategy':strategy,'hook':hook,'edit_notes':notes,
                            'source_start':round(start,3),'source_end':round(start+length,3),
                            'boundary_confidence':getattr(choice,'boundary_confidence',None),
                            'quality_flags':list(dict.fromkeys([*getattr(choice,'quality_flags',()),*copy_flags]))[:8],

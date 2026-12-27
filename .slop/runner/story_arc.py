@@ -10,6 +10,7 @@ import math
 import re
 from collections import defaultdict
 from dataclasses import replace
+import adaptive_story
 import comedy as c
 import highlights as h
 
@@ -81,19 +82,20 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
     if mode!='Highlights' or target<MIN_LONG or duration<MIN_LONG:
         if strict and mode=='Highlights':
             raw,_=c.select(duration,min(target,duration),count,cues,mode,profile,legacy,analysis=True)
-            return _dedup_candidates([q for q,b in raw if focused(q) and b.score>=82 and ('reaction' in b.evidence or 'riddle' in b.evidence or 'audible' in b.evidence)],count)
+            strong=_dedup_candidates([q for q,b in raw if focused(q) and b.score>=82 and ('reaction' in b.evidence or 'riddle' in b.evidence or 'audible' in b.evidence)],count)
+            return adaptive_story.select(duration,min(target,duration),count,cues,strong,focus_at)
         return [q for q in c.select(duration,min(target,duration),count,cues,mode,profile,legacy) if focused(q)]
     target=min(180.,target,duration)
     preferred=min(106.,max(60.,target*.82),target)
     minimum=min(target,max(43.,min(60.,target*.84)))
     clean=h.normalize_cues(cues,duration)
     if not clean:
-        if strict:return []
+        if strict:return adaptive_story.select(duration,target,count,cues,focus_at=focus_at)
         return [replace(q,quality_flags=tuple(dict.fromkeys(('no_transcript','review_required',*q.quality_flags))))
                 for q in h.sequential(duration,target,count)]
     spoken,reactions=c._clean_reactions(clean)
     units=h.sentences(spoken,duration)
-    if not units:return []
+    if not units:return adaptive_story.select(duration,target,count,cues,focus_at=focus_at) if strict else []
     features=[h._features(u) for u in units]
     stories=[h._story_unit(f) for f in features]
     roots=[s.anchors for s in stories]
@@ -396,8 +398,12 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
                 if len(kept)>=16:break
             pools[bucket]=kept
     long=_dedup_candidates([q for p in pools.values() for q in p],count)
+    if strict:
+        # Preserve high-confidence clips, then fill requested review slots
+        # with ranked complete source passages instead of rejecting the video.
+        return adaptive_story.select(duration,target,count,cues,long,focus_at)
     if long:return long
-    if strict or focus_at is not None:return []
+    if focus_at is not None:return []
     # One deliberate shorter exception, not a batch of unrelated fragments.
     prior=_dedup_candidates([clip for clip,_ in raw],min(count,4)) if raw else h.select(duration,target,min(count,4),cues,mode,profile,strategy,blocked=blocked)
     return _short_exception(duration,target,count,cues,mode,profile,strategy,prior)

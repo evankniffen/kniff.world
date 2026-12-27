@@ -20,7 +20,8 @@ class ContextTests(unittest.TestCase):
   dry=[q for q in LONG if q[2]!='[Laughter]']
   clips=story_arc.select(90,120,5,dry,strategy='Comedy first')
   self.assertTrue(clips);self.assertIn('comedy_structure_only',clips[0].quality_flags)
-  self.assertFalse(story_arc.select(80,120,5,INFO,strategy='Comedy first'))
+  fallback=story_arc.select(80,120,5,INFO,strategy='Comedy first')
+  self.assertTrue(fallback);self.assertNotIn('comedy',fallback[0].signals);self.assertIn('comedy_not_verified',fallback[0].quality_flags)
   self.assertTrue(story_arc.select(80,120,5,INFO,strategy='Best moments'))
  def test_distinct_earliest_context_not_unrelated(self):
   before=[(0,5,'The election office opened an additional polling station.'),(5.1,12,'Moving on, let us discuss a repair story.')]

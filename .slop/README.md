@@ -2,6 +2,13 @@
 
 An isolated, no-dependency Cloudflare Worker application intended for `https://kniff.world/slop`. All records and media are server-side. This folder is not a GitHub Pages application; **do not copy the UI to the static site or embed a gate password in JavaScript**. No existing site content, links, theme, or navigation need to change.
 
+## V20: recall-first adaptive review candidates
+
+- Comedy & context first searches the whole source for strong, sustained sequences. If it cannot confidently label enough jokes, it automatically fills the remaining requested slots with ranked, contiguous context-rich passages. Strong clips stay first in selection priority; weaker candidates are clearly flagged for review, not claimed as viral or confirmed comedy.
+- Prefer ~60–120-second passages, complete sentence and pause edges, preceding questions/scenes, and natural endings. Sparse punctuation can fall back to whole timed-cue boundaries (sentence edges explicitly unverified). Do not split a timed caption, exceed the selected duration, duplicate overlapping passages, or cross explicit segment changes. Truly transcript-free material gets unscored visual previews.
+- Install `SLOP_Update_20.cmd` once. The owner’s failed URL job with the exact V19 false-negative error and no existing outputs is automatically requeued when a compatible renderer connects; other failed jobs and existing local masters remain untouched. Standard retry also upgrades older editorial jobs.
+- Original 45-minute regression fixtures generated 8 nonoverlapping 84.6-second drafts without punctuation and 10 with punctuation, all 10 retaining the setup in the clean fixture. These tests measure selection and boundaries, not actual viewer reaction or virality.
+
 ## V19: context-first comedy, focused re-cuts and workspace reset
 
 - Quick link-to-Shorts uses **Comedy & context** (120-second max, editable to 90/150/180; up to five) by default. Long comedy candidates require at least two distinct supported structural, reaction or corroborating audible beats and a complete opening/ending. Preceding questions, prompts and connected dialogue are traced backward; incomplete ASR clauses may occur inside a story but not at its boundaries. If evidence is insufficient it returns no forced joke; choose Balanced stories for substantive material. Acoustic variation is not a laughter classifier and structural-only candidates are flagged for review.

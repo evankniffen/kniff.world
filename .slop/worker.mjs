@@ -8,7 +8,7 @@ import {commissionCents,scenario,totals,promoCopy,parseCSV} from './commerce.mjs
 import {leadPayload,campaignSeedFields,ugcFeeStatus,campaignPublicationGate} from './earn-workflow.mjs';
 const P='/slop', DAY=86400000, CHUNK=512*1024, FILE_LIMIT=16*1024*1024, USER_LIMIT=96*1024*1024, TOTAL_LIMIT=288*1024*1024, LEASE=240000, ONLINE=100000;
 const CLIP_PROFILES=Object.freeze({'Universal':35,'TikTok':25,'Instagram Reels':28,'YouTube Shorts':90,'Facebook Reels':50,'Snapchat Spotlight':35});
-const CLIP_PROFILE_NAMES=Object.keys(CLIP_PROFILES),MODERN_CLIP_VERSION=12,EDITORIAL_CLIP_VERSION=19;
+const CLIP_PROFILE_NAMES=Object.keys(CLIP_PROFILES),MODERN_CLIP_VERSION=12,EDITORIAL_CLIP_VERSION=20;
 const enc=new TextEncoder(), dec=new TextDecoder();
 const uuid=()=>crypto.randomUUID(), clock=()=>Date.now();
 const bytes=(n=32)=>crypto.getRandomValues(new Uint8Array(n));
@@ -369,11 +369,11 @@ async function jobAction(req,e,u,id,action){
    if(!changes(r[0]))fail('Job changed; refresh and try again.',409);return json({ok:true,review_only:true});
   }
   if(!j.youtube_url||restoreArchives)fail('Select a local export or failed URL import.',409);
-  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN 'Waiting for renderer v11+ (audio compatibility)' ELSE 'Waiting for renderer' END,'$.required_renderer_version',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN MAX(11,COALESCE(json_extract(payload,'$.required_renderer_version'),0)) ELSE COALESCE(json_extract(payload,'$.required_renderer_version'),0) END,'$.progress',0,'$.attempts',0,'$.failure','','$.export_mode','Cloud and local'),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
+  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN 'Waiting for renderer v11+ (audio compatibility)' ELSE 'Waiting for renderer' END,'$.required_renderer_version',CASE WHEN COALESCE(json_extract(payload,'$.required_renderer_version'),0)>=19 OR json_extract(payload,'$.clip_strategy')='Comedy first' THEN MAX(20,COALESCE(json_extract(payload,'$.required_renderer_version'),0)) WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN MAX(11,COALESCE(json_extract(payload,'$.required_renderer_version'),0)) ELSE COALESCE(json_extract(payload,'$.required_renderer_version'),0) END,'$.progress',0,'$.attempts',0,'$.failure','','$.export_mode','Cloud and local'),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND kind='job' AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
   if(!changes(r))fail('Job cannot be retried in its current state.',409);return json({ok:true});
  }
  if(action==='retry'){
-  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN 'Waiting for renderer v11+ (audio compatibility)' ELSE 'Waiting' END,'$.required_renderer_version',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN MAX(11,COALESCE(json_extract(payload,'$.required_renderer_version'),0)) ELSE COALESCE(json_extract(payload,'$.required_renderer_version'),0) END,'$.progress',0,'$.attempts',0,'$.failure',''),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
+  const r=await write(e,"UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage',CASE WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN 'Waiting for renderer v11+ (audio compatibility)' ELSE 'Waiting' END,'$.required_renderer_version',CASE WHEN COALESCE(json_extract(payload,'$.required_renderer_version'),0)>=19 OR json_extract(payload,'$.clip_strategy')='Comedy first' THEN MAX(20,COALESCE(json_extract(payload,'$.required_renderer_version'),0)) WHEN instr(COALESCE(json_extract(payload,'$.failure'),''),'metadata_errors')>0 THEN MAX(11,COALESCE(json_extract(payload,'$.required_renderer_version'),0)) ELSE COALESCE(json_extract(payload,'$.required_renderer_version'),0) END,'$.progress',0,'$.attempts',0,'$.failure',''),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE id=? AND owner=? AND json_extract(payload,'$.status') IN ('Failed','Canceled')",clock(),id,u.id);
   if(!changes(r))fail('Job cannot be retried in its current state.',409);return json({ok:true})
  }
  fail('Not found.',404)
@@ -408,7 +408,7 @@ function editorialMetadata(m){
   }q.shot_plan=plan;
  }
  if(['Best moments','More clips','Comedy first'].includes(m.clip_strategy))q.clip_strategy=m.clip_strategy;
- if([13,14,15,16,17,18,19].includes(m.editorial_version))q.editorial_version=m.editorial_version;
+ if([13,14,15,16,17,18,19,20].includes(m.editorial_version))q.editorial_version=m.editorial_version;
  return q
 }
 // The catalogue is keyed by the durable job inventory, not the ephemeral
@@ -1221,9 +1221,14 @@ async function rendererAgent(req,e,path){
   const x=await smallJSON(req,4000),claim=x.claim||token();if(!/^[a-f0-9]{64}$/.test(claim))fail('Invalid claim.');
   const hash=await digest(claim);
   await recoverExpired(e,u);await retireLegacySamples(e,u);
+  // One-time repair of this exact V19 false-negative error. The owner asked
+  // to retry that failed source; never regenerate completed or partner jobs.
+  if(u.role==='owner'&&x.accept_url===true&&Number.isInteger(x.renderer_version)&&x.renderer_version>=20){
+   await write(e,`UPDATE records SET payload=json_remove(json_set(payload,'$.status','Queued','$.stage','Retrying with adaptive V20 selection','$.progress',0,'$.attempts',0,'$.failure','','$.required_renderer_version',20),'$.agent_claim','$.agent_receipt','$.agent_finish_hash'),updated=? WHERE owner=? AND kind='job' AND json_extract(payload,'$.format')='clip' AND json_extract(payload,'$.status')='Failed' AND COALESCE(json_extract(payload,'$.local_count'),0)=0 AND COALESCE(json_array_length(payload,'$.outputs'),0)=0 AND COALESCE(json_array_length(payload,'$.media'),0)=0 AND COALESCE(json_extract(payload,'$.youtube_url'),'')!='' AND json_extract(payload,'$.failure') LIKE 'No sustained comedy sequence with enough preceding context and multiple supported beats was found.%'`,clock(),u.id);
+  }
   let job=await get(e,"SELECT r.* FROM records r JOIN agent_claims a ON a.job=r.id WHERE a.owner=? AND a.hash=? AND a.created>? AND json_extract(r.payload,'$.status')='Rendering'",u.id,hash,clock()-LEASE);
   if(!job){
-   job=await get(e,"SELECT * FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND COALESCE(json_extract(payload,'$.required_renderer_version'),0)<=? AND ((json_extract(payload,'$.review_retry')=1 AND ?=1) OR (COALESCE(json_extract(payload,'$.review_retry'),0)=0 AND (COALESCE(json_extract(payload,'$.youtube_url'),'')='' OR ?=1) AND (COALESCE(json_extract(payload,'$.local_source_id'),'')='' OR EXISTS(SELECT 1 FROM local_sources WHERE owner=? AND id=json_extract(records.payload,'$.local_source_id') AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)))))) ORDER BY created LIMIT 1",u.id,Number.isInteger(x.renderer_version)&&x.renderer_version>=0?x.renderer_version:0,Number.isInteger(x.renderer_version)&&x.renderer_version>=10?1:0,x.accept_url===true&&u.role==='owner'&&Number.isInteger(x.renderer_version)&&x.renderer_version>=8?1:0,u.id,clock()-300000,clock()-ONLINE);
+   job=await get(e,"SELECT * FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Queued' AND (CASE WHEN json_extract(payload,'$.clip_strategy')='Comedy first' AND COALESCE(json_extract(payload,'$.review_retry'),0)!=1 THEN MAX(20,COALESCE(json_extract(payload,'$.required_renderer_version'),0)) ELSE COALESCE(json_extract(payload,'$.required_renderer_version'),0) END)<=? AND ((json_extract(payload,'$.review_retry')=1 AND ?=1) OR (COALESCE(json_extract(payload,'$.review_retry'),0)=0 AND (COALESCE(json_extract(payload,'$.youtube_url'),'')='' OR ?=1) AND (COALESCE(json_extract(payload,'$.local_source_id'),'')='' OR EXISTS(SELECT 1 FROM local_sources WHERE owner=? AND id=json_extract(records.payload,'$.local_source_id') AND (seen>? OR EXISTS(SELECT 1 FROM renderer_state WHERE owner=local_sources.owner AND seen>?)))))) ORDER BY created LIMIT 1",u.id,Number.isInteger(x.renderer_version)&&x.renderer_version>=0?x.renderer_version:0,Number.isInteger(x.renderer_version)&&x.renderer_version>=10?1:0,x.accept_url===true&&u.role==='owner'&&Number.isInteger(x.renderer_version)&&x.renderer_version>=8?1:0,u.id,clock()-300000,clock()-ONLINE);
    if(!job&&Number.isInteger(x.renderer_version)&&x.renderer_version>=REVIEW_STORAGE_VERSION){
     const waitBytes="COALESCE(json_extract(payload,'$.storage_wait_bytes'),CASE WHEN instr(lower(COALESCE(json_extract(payload,'$.failure'),'')),'storage could not fit')>0 OR instr(lower(COALESCE(json_extract(payload,'$.failure'),'')),'storage quota reached')>0 THEN 786432 ELSE 0 END)";
     const waitingRows=await all(e,`SELECT *,${waitBytes} AS minimum FROM records WHERE owner=? AND kind='job' AND json_extract(payload,'$.status')='Local ready'
@@ -1385,7 +1390,7 @@ async function api(req,e,u,path){
   if(parts[1]&&['PUT','POST'].includes(req.method)&&await get(e,'SELECT asset FROM render_uploads WHERE asset=? AND owner=?',parts[1],u.id))fail('This upload is managed by the renderer.',409);
   return uploadRoute(req,e,u,parts.slice(1))
  }
- if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_19.cmd"'});
+ if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_20.cmd"'});
  if(parts[0]==='renderer'){
   if(req.method==='GET')return json(await deviceState(e,u));
   if(req.method==='DELETE'){await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,'DELETE FROM renderer_state WHERE owner=?',u.id),statement(e,'UPDATE agent_claims SET created=0 WHERE owner=?',u.id)]);return json({ok:true})}
