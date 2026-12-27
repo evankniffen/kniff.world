@@ -2,6 +2,14 @@
 
 An isolated, no-dependency Cloudflare Worker application intended for `https://kniff.world/slop`. All records and media are server-side. This folder is not a GitHub Pages application; **do not copy the UI to the static site or embed a gate password in JavaScript**. No existing site content, links, theme, or navigation need to change.
 
+## V19: context-first comedy, focused re-cuts and workspace reset
+
+- Quick link-to-Shorts uses **Comedy & context** (120-second max, editable to 90/150/180; up to five) by default. Long comedy candidates require at least two distinct supported structural, reaction or corroborating audible beats and a complete opening/ending. Preceding questions, prompts and connected dialogue are traced backward; incomplete ASR clauses may occur inside a story but not at its boundaries. If evidence is insufficient it returns no forced joke; choose Balanced stories for substantive material. Acoustic variation is not a laughter classifier and structural-only candidates are flagged for review.
+- Focused re-cut searches up to 90 seconds earlier and 25 later, with the selected moment inside the new interval. No previous files are overwritten.
+- The create panel shows current renderer readiness, quick selection mode, duration and count, and focused link → generation → review progress. Download `SLOP_Update_19.cmd` once on the existing Windows renderer. New editorial jobs require V19; old drafts and publication history are otherwise compatible.
+- **Drafts → Clear cloud drafts** is an explicit, irreversible, owner-only reset for the current workspace: deletes all cloud assets (including originals/sole copies), generated draft/job records and unsent manual post drafts, clears dependent cloud media links, and pauses automatic inbox processing. Local files, other partner workspaces, publication receipts, account links, campaign/UGC/affiliate/ledger records remain. Active external sends block the reset; historical uncertain receipts are preserved.
+- The original context regression includes a 12-second host prompt preceding the comic bit, a non-comedic source, dry dialogue, unrelated topic transitions, exact focused re-cut and an 84-minute transcript benchmark. These tests evaluate technical structure, not actual comedic appeal or viewer retention. No new paid dependencies or model downloads.
+
 ## V18: sustained story clips, optimized for YouTube Shorts
 
 - **Quick source** now uses a 90-second ceiling; Best moments/Highlights prefers coherent 60–90-second clips, typically around 75 seconds, rather than isolated punchlines. Longer explicit caps (up to the platform limit) are supported. Explicit short and sequential requests retain their prior behavior.

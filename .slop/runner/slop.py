@@ -313,8 +313,11 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
             if cues and not shifted:raise ValueError('No complete speech inside this search window. Widen the source range.')
             # Commercial product/UGC edits retain their existing factual selector.
             selector=highlights.select if j.get('monetization') in ('affiliate','ugc') or j.get('affiliate_id') or j.get('ugc_id') else story_arc.select
-            windows=selector(right-left,min(length,right-left),count,shifted,j.get('selection','Highlights'),profile,strategy=strategy)
-            if not windows:raise ValueError('No complete standalone bit or story fits. Increase the maximum clip length or widen the search range; incomplete punchlines are intentionally skipped.')
+            if selector is story_arc.select:
+                windows=selector(right-left,min(length,right-left),count,shifted,j.get('selection','Highlights'),profile,strategy=strategy,focus_at=float(j['focus_at'])-left if j.get('focus_at') else None)
+            else:
+                windows=selector(right-left,min(length,right-left),count,shifted,j.get('selection','Highlights'),profile,strategy='Best moments' if strategy=='Comedy first' else strategy)
+            if not windows:raise ValueError('No sustained comedy sequence with enough preceding context and multiple supported beats was found. Try a longer maximum or Balanced stories for genuine non-comedy content.' if strategy=='Comedy first' else 'No complete standalone bit or story fits. Increase the maximum clip length or widen the search range; incomplete punchlines are intentionally skipped.')
             metrics['select']=ms(select_started)
             render_started=time.monotonic()
             for i,choice in enumerate(windows):
@@ -344,7 +347,7 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
                 if profile=='Snapchat Spotlight' and length<30:notes+='; under 30 s — below Spotlight monetization duration'
                 if profile=='TikTok' and length<60:notes+='; under 1 minute — discovery edit, below Creator Rewards duration'
                 # Explicit hook remains an author-provided overlay; automatic hook is exact source speech.
-                editorial={'editorial_version':18,'clip_profile':profile,'clip_strategy':strategy,'hook':hook,'edit_notes':notes,
+                editorial={'editorial_version':19,'clip_profile':profile,'clip_strategy':strategy,'hook':hook,'edit_notes':notes,
                            'source_start':round(start,3),'source_end':round(start+length,3),
                            'boundary_confidence':getattr(choice,'boundary_confidence',None),
                            'quality_flags':list(dict.fromkeys([*getattr(choice,'quality_flags',()),*copy_flags]))[:8],

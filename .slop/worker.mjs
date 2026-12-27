@@ -8,7 +8,7 @@ import {commissionCents,scenario,totals,promoCopy,parseCSV} from './commerce.mjs
 import {leadPayload,campaignSeedFields,ugcFeeStatus,campaignPublicationGate} from './earn-workflow.mjs';
 const P='/slop', DAY=86400000, CHUNK=512*1024, FILE_LIMIT=16*1024*1024, USER_LIMIT=96*1024*1024, TOTAL_LIMIT=288*1024*1024, LEASE=240000, ONLINE=100000;
 const CLIP_PROFILES=Object.freeze({'Universal':35,'TikTok':25,'Instagram Reels':28,'YouTube Shorts':90,'Facebook Reels':50,'Snapchat Spotlight':35});
-const CLIP_PROFILE_NAMES=Object.keys(CLIP_PROFILES),MODERN_CLIP_VERSION=12,EDITORIAL_CLIP_VERSION=18;
+const CLIP_PROFILE_NAMES=Object.keys(CLIP_PROFILES),MODERN_CLIP_VERSION=12,EDITORIAL_CLIP_VERSION=19;
 const enc=new TextEncoder(), dec=new TextDecoder();
 const uuid=()=>crypto.randomUUID(), clock=()=>Date.now();
 const bytes=(n=32)=>crypto.getRandomValues(new Uint8Array(n));
@@ -111,7 +111,7 @@ const kinds={
  campaign:{label:'name',fields:{name:[160,1],partner:[120],model:['enum','CPM','Per post','Affiliate','Retainer','Other'],rate_cents:['number',0,100000000],budget_cents:['number',0,100000000],status:['enum','Research','Active','Paused','Complete'],brief_url:['url'],rights:[2000],requirements:[4000],preapproval:['enum','Unknown','Required','Not required'],preapproval_evidence:[1000]}},
  partner:{label:'name',fields:{name:[160,1],contact:[200],url:['url'],status:['enum','Prospect','Active','Paused','Closed'],terms:[3000]}},
  post:{label:'title',fields:{title:[160,1],channel_id:['ref','channel'],campaign_id:['ref','campaign'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],job_id:['ref','job'],asset_id:['asset'],status:['enum','Draft','Scheduled','Published','Submitted','Approved','Rejected'],scheduled_at:[50],published_url:['url'],caption:[4000],disclosure:[300],views:['number',0,1000000000],engaged_views:[10],stayed_to_watch:[6],avg_view_pct:[7],clicks:['number',0,1000000000],orders:['number',0,1000000000],metric_source:[200],metrics_as_of:[20],notes:[1500]}},
- job:{label:'title',fields:{title:[160,1],campaign_id:['ref','campaign'],format:['enum','carousel','promo','clip'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],product_asset_id:['asset'],creative_angle:[100],affiliate_url:['url'],product_tag:[160],source_id:['asset'],local_source_id:['local'],rights:[2000,1],brief:[6000,1],slides:[6000],clip_profile:['enum',...CLIP_PROFILE_NAMES],clip_strategy:['enum','Best moments','More clips'],clip_seconds:['number',3,180],trim_start:['number',0,86400],trim_end:['number',0,86400],max_clips:['number',1,20],caption_mode:['enum','Off','Auto speech','Provided SRT'],subtitle_text:[10000],crop:['enum','Fit with blur','Fill center','Fit','Smart reframe','Adaptive scene'],caption_style:['enum','Bold','Clean','Yellow','Native'],selection:['enum','Highlights','Sequential'],hook:[130],export_mode:['enum','Cloud and local','Local only'],retain_audio:['enum','Mute','Retain authorized audio'],status:['enum','Queued','Rendering','Ready','Local ready','Failed'],monetization:['enum','none','paid_campaign','affiliate'],offer_id:[300],disclosure:[300]}},
+ job:{label:'title',fields:{title:[160,1],campaign_id:['ref','campaign'],format:['enum','carousel','promo','clip'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],product_asset_id:['asset'],creative_angle:[100],affiliate_url:['url'],product_tag:[160],source_id:['asset'],local_source_id:['local'],rights:[2000,1],brief:[6000,1],slides:[6000],clip_profile:['enum',...CLIP_PROFILE_NAMES],clip_strategy:['enum','Best moments','More clips','Comedy first'],clip_seconds:['number',3,180],trim_start:['number',0,86400],trim_end:['number',0,86400],focus_at:['number',0,86400],max_clips:['number',1,20],caption_mode:['enum','Off','Auto speech','Provided SRT'],subtitle_text:[10000],crop:['enum','Fit with blur','Fill center','Fit','Smart reframe','Adaptive scene'],caption_style:['enum','Bold','Clean','Yellow','Native'],selection:['enum','Highlights','Sequential'],hook:[130],export_mode:['enum','Cloud and local','Local only'],retain_audio:['enum','Mute','Retain authorized audio'],status:['enum','Queued','Rendering','Ready','Local ready','Failed'],monetization:['enum','none','paid_campaign','affiliate'],offer_id:[300],disclosure:[300]}},
  ledger:{label:'name',fields:{name:[160,1],campaign_id:['ref','campaign'],product_id:['ref','product'],affiliate_id:['ref','affiliate'],ugc_id:['ref','ugc'],post_id:['ref','post'],direction:['enum','Income','Expense','Refund'],network:[120],transaction_id:[200],amount_cents:['number',0,100000000],status:['enum','Pending','Settled','Reversed'],date:[50,1],reference:[500],notes:[1500]}}
 };
 async function normalize(e,user,kind,input,refCache=null,allowURL=false){
@@ -210,6 +210,7 @@ async function normalize(e,user,kind,input,refCache=null,allowURL=false){
   if([data.source_id,data.local_source_id,data.youtube_url].filter(Boolean).length!==1)fail('Select exactly one authorized source.');
   if(data.source_id&&!await get(e,"SELECT id FROM assets WHERE id=? AND owner=? AND mime LIKE 'video/%'",data.source_id,user.id))fail('Source must be video.');
   if(data.trim_end&&data.trim_end<=data.trim_start)fail('Trim end must exceed trim start.');
+  if(data.focus_at&&(data.focus_at<data.trim_start||data.trim_end&&data.focus_at>data.trim_end))fail('Focused moment must be inside the search range.');
   if(data.caption_mode==='Provided SRT'&&!data.subtitle_text&&!data.local_source_id)fail('Paste the SRT subtitle file.');
  }
  if(kind==='job'&&['carousel','promo'].includes(data.format)){
@@ -314,6 +315,7 @@ async function jobAction(req,e,u,id,action){
   // A focused re-cut explicitly sets a source range. It never mutates a prior export.
   if(Object.hasOwn(x,'trim_start'))settings.trim_start=integer(x.trim_start,0,86400);
   if(Object.hasOwn(x,'trim_end'))settings.trim_end=integer(x.trim_end,0,86400);
+  settings.focus_at=Object.hasOwn(x,'focus_at')?integer(x.focus_at,0,86400):0;
   // Avoid interpreting a legacy/defaulted strategy field as explicitly requested.
   const original={...j};if(!Object.hasOwn(x,'clip_strategy')&&(j.required_renderer_version||0)<13)delete original.clip_strategy;
 
@@ -405,8 +407,8 @@ function editorialMetadata(m){
    plan.push({start:Math.round(x.start*1000)/1000,end:Math.round(x.end*1000)/1000,mode:x.mode,reason:typeof x.reason==='string'?x.reason.slice(0,120):''});end=x.end;
   }q.shot_plan=plan;
  }
- if(['Best moments','More clips'].includes(m.clip_strategy))q.clip_strategy=m.clip_strategy;
- if([13,14,15,16,17,18].includes(m.editorial_version))q.editorial_version=m.editorial_version;
+ if(['Best moments','More clips','Comedy first'].includes(m.clip_strategy))q.clip_strategy=m.clip_strategy;
+ if([13,14,15,16,17,18,19].includes(m.editorial_version))q.editorial_version=m.editorial_version;
  return q
 }
 // The catalogue is keyed by the durable job inventory, not the ephemeral
@@ -496,6 +498,26 @@ async function draftLibrary(req,e,u){
  for(const item of items)item.campaigns=item.campaign_id?[campaigns.get(item.campaign_id)]:[];
  const total=counts[state];
  return json({items,total,offset,limit,next_offset:offset+items.length<total?offset+items.length:null,counts,storage,device})
+}
+// Deliberate owner-only reset. In-flight external publication attempts stop
+// the reset. Uncertain historical receipts stay untouched.
+async function resetCloudDrafts(req,e,u){
+ requireOwner(u);const x=await smallJSON(req,1000);
+ if(x.confirmation!=='DELETE ALL CLOUD DRAFTS')fail('Type DELETE ALL CLOUD DRAFTS to confirm permanent deletion.');
+ const guard="NOT EXISTS(SELECT 1 FROM private_uploads WHERE owner=? AND state='sending') AND NOT EXISTS(SELECT 1 FROM records WHERE owner=? AND kind='publication' AND json_extract(payload,'$.status')='Sending')";
+ const g=[u.id,u.id],now=clock();
+ const results=await e.DB.batch([
+  statement(e,"UPDATE automation_settings SET payload=json_set(payload,'$.enabled',json('false')),updated=? WHERE owner=? AND "+guard,now,u.id,...g),
+  statement(e,"UPDATE records SET payload=json_set(payload,'$.post_id',''),updated=? WHERE owner=? AND kind='ledger' AND json_extract(payload,'$.post_id') IN (SELECT id FROM records WHERE owner=? AND kind='post' AND json_extract(payload,'$.status')='Draft') AND "+guard,now,u.id,u.id,...g),
+  statement(e,"DELETE FROM records WHERE owner=? AND (kind='job' OR kind='post' AND json_extract(payload,'$.status')='Draft') AND "+guard,u.id,...g),
+  statement(e,"UPDATE records SET payload=json_set(payload,'$.photo_id',''),updated=? WHERE owner=? AND kind='product' AND COALESCE(json_extract(payload,'$.photo_id'),'')!='' AND "+guard,now,u.id,...g),
+  statement(e,"UPDATE records SET payload=json_set(payload,'$.job_id','','$.asset_id',''),updated=? WHERE owner=? AND kind IN ('deliverable','post') AND (COALESCE(json_extract(payload,'$.job_id'),'')!='' OR COALESCE(json_extract(payload,'$.asset_id'),'')!='') AND "+guard,now,u.id,...g),
+  statement(e,"DELETE FROM assets WHERE owner=? AND "+guard,u.id,...g)
+ ]);
+ const remaining=await get(e,"SELECT (SELECT COUNT(*) FROM assets WHERE owner=?) AS media,(SELECT COUNT(*) FROM records WHERE owner=? AND (kind='job' OR kind='post' AND json_extract(payload,'$.status')='Draft')) AS drafts",u.id,u.id);
+ const safe=await get(e,"SELECT CASE WHEN "+guard+" THEN 1 ELSE 0 END AS ok",...g);
+ if(!safe.ok)fail('Wait for active external publication attempts to finish before clearing cloud drafts.',409);
+ return json({ok:true,removed_drafts:changes(results[2]),removed_media:changes(results[5]),remaining_media:remaining.media,remaining_drafts:remaining.drafts,auto_paused:true});
 }
 async function draftRoute(req,e,u,parts){
  if(parts.length===1&&req.method==='GET')return draftLibrary(req,e,u);
@@ -1350,6 +1372,7 @@ async function api(req,e,u,path){
  if(parts[0]==='real-video'&&req.method==='POST')return realVideo(req,e,u);
  if(parts[0]==='url-clips'&&req.method==='POST')return queueURL(req,e,u);
  if(parts[0]==='review-catalog'&&req.method==='GET')return reviewCatalog(e,u);
+ if(parts[0]==='drafts'&&parts[1]==='reset'&&parts.length===2&&req.method==='POST')return resetCloudDrafts(req,e,u);
  if(parts[0]==='drafts')return draftRoute(req,e,u,parts);
  if(parts[0]==='earn')return earnRoute(req,e,u,parts);
  if(parts[0]==='upload-tracker'){
@@ -1362,7 +1385,7 @@ async function api(req,e,u,path){
   if(parts[1]&&['PUT','POST'].includes(req.method)&&await get(e,'SELECT asset FROM render_uploads WHERE asset=? AND owner=?',parts[1],u.id))fail('This upload is managed by the renderer.',409);
   return uploadRoute(req,e,u,parts.slice(1))
  }
- if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_18.cmd"'});
+ if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_19.cmd"'});
  if(parts[0]==='renderer'){
   if(req.method==='GET')return json(await deviceState(e,u));
   if(req.method==='DELETE'){await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,'DELETE FROM renderer_state WHERE owner=?',u.id),statement(e,'UPDATE agent_claims SET created=0 WHERE owner=?',u.id)]);return json({ok:true})}

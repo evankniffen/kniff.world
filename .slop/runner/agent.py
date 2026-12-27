@@ -4,7 +4,7 @@ import argparse, getpass, json, os, pathlib, re, tempfile, time, urllib.request,
 from slop import do_render, load
 from source_cache import SessionSourceCache
 from transcript_store import TranscriptStore
-RENDERER_VERSION=18
+RENDERER_VERSION=19
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 class APIError(RuntimeError):
@@ -299,7 +299,7 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
                         if source_stamp!=(after.st_size,after.st_mtime_ns):raise ValueError('Source changed while preparing clip.')
                         verified_source=hash.hexdigest()
                     job.update(source=str(source.resolve()) if j.get('local_source_id') else source.name,clip_seconds=j['clip_seconds'],max_clips=j['max_clips'],retain_audio=j['retain_audio']=='Retain authorized audio')
-                    for name in ('caption_mode','crop','caption_style','selection','hook','trim_start','trim_end','clip_profile','clip_strategy'):
+                    for name in ('caption_mode','crop','caption_style','selection','hook','trim_start','trim_end','clip_profile','clip_strategy','focus_at'):
                         if j.get(name):job[name]=j[name]
                     if model_path:job['model_path']=str(model_path.resolve())
                     if j.get('subtitle_text') and j.get('caption_mode')!='Off':

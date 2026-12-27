@@ -13,9 +13,12 @@ from dataclasses import replace
 import comedy as c
 import highlights as h
 
-MAX_WINDOW_UNITS=96
+MAX_WINDOW_UNITS=150
 MAX_ENDPOINTS=18
 MIN_LONG=50.
+_CONTEXT_LINK=re.compile(r"^(?:(?:well|yeah|yes|no|okay|right|wait|so|and|but|then|look|actually)[, ]+|(?:i|we) (?:mean|remember|thought|said|told|was like|were like)\b|(?:what|how|why) (?:did|would|does|was|were|is) (?:he|she|they|it|that|you)\b)",re.I)
+_CONTEXT_PROMPT=re.compile(r"\b(?:tell (?:us|them|everyone|me) (?:about|what|how)|remember when|what happened|how did (?:you|that)|what (?:did you|was it like)|you (?:said|mentioned)|back to|before that)\b",re.I)
+_GENERIC=frozenset('thing things people know really going went time said say says think thought want good guy guys stuff day make made little right actually like'.split())
 # Explicit informational progression, in addition to existing causal/results
 # markers. A generic "and then" or laughter word alone is not an info payoff.
 _INFORMATION=re.compile(r"\b(?:for example|the (?:reason|difference|point|answer|result|problem) (?:is|was)|"
@@ -60,7 +63,7 @@ def _short_exception(duration,target,count,cues,mode,profile,strategy,pool=None)
     return [replace(best,reason=best.reason+'; no safe sustained arc found — shorter review exception',
                     quality_flags=tuple(dict.fromkeys(('short_story_exception','review_required',*best.quality_flags)))[:8])]
 
-def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts',strategy='Best moments'):
+def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts',strategy='Best moments', *, focus_at=None):
     """Target duration is a hard ceiling; prefer natural 60–90s arcs.
 
     Default cap 90s, ideal ~74s; explicit 50–180s caps respected. Only use
@@ -71,14 +74,21 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
     try:duration=float(duration);target=float(target);count=min(20,int(count))
     except (TypeError,ValueError,OverflowError):return []
     if not math.isfinite(duration) or not math.isfinite(target) or count<1 or duration<=0 or target<=0:return []
+    strict=strategy=='Comedy first'
+    legacy='Best moments' if strict else strategy
+    if strategy not in ('Best moments','More clips','Comedy first'):raise ValueError('Unknown clipping strategy.')
+    def focused(q):return focus_at is None or q.start<=focus_at<=q.start+q.length
     if mode!='Highlights' or target<MIN_LONG or duration<MIN_LONG:
-        return c.select(duration,min(target,duration),count,cues,mode,profile,strategy)
-    if strategy not in ('Best moments','More clips'):raise ValueError('Unknown clipping strategy.')
+        if strict and mode=='Highlights':
+            raw,_=c.select(duration,min(target,duration),count,cues,mode,profile,legacy,analysis=True)
+            return _dedup_candidates([q for q,b in raw if focused(q) and b.score>=82 and ('reaction' in b.evidence or 'riddle' in b.evidence or 'audible' in b.evidence)],count)
+        return [q for q in c.select(duration,min(target,duration),count,cues,mode,profile,legacy) if focused(q)]
     target=min(180.,target,duration)
-    preferred=min(100.,max(60.,target*.84),target)
+    preferred=min(106.,max(60.,target*.82),target)
     minimum=min(target,max(43.,min(60.,target*.84)))
     clean=h.normalize_cues(cues,duration)
     if not clean:
+        if strict:return []
         return [replace(q,quality_flags=tuple(dict.fromkeys(('no_transcript','review_required',*q.quality_flags))))
                 for q in h.sequential(duration,target,count)]
     spoken,reactions=c._clean_reactions(clean)
@@ -87,12 +97,13 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
     features=[h._features(u) for u in units]
     stories=[h._story_unit(f) for f in features]
     roots=[s.anchors for s in stories]
+    keyroots=[r-_GENERIC for r in roots]
     n=len(units);speech=h._Speech(clean,cues)
     ends=[]
     for u in units:ends.append(max(u.end,ends[-1] if ends else 0.))
     starts=[u.start for u in units]
-    bad=[f.boilerplate or bool(c.ADMIN.search(u.text) or c.NEXT.search(u.text) or s.deferred)
-         or not u.complete or u.opening_kind=='uncertain' for u,f,s in zip(units,features,stories)]
+    hard=[f.boilerplate or bool(c.ADMIN.search(u.text) or c.NEXT.search(u.text) or s.deferred) for u,f,s in zip(units,features,stories)]
+    bad=[hard[k] or not u.complete or u.opening_kind=='uncertain' for k,u in enumerate(units)]
     reaction=[bool(c.REACTION_SPEECH.fullmatch(u.text.strip())) for u in units]
     scene=[bool(c.SCENE.search(u.text)) for u in units]
     quote=[bool(c.QUOTE.search(u.text)) for u in units]
@@ -113,6 +124,14 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
     # gaps not occupied by source reactions, interrupted sentence boundaries.
     break_before=[True]*n
     links=[1.]*n
+    audio_gaps=sorted(getattr(cues,'audio_gaps',[])); audio_starts=[a for a,b in audio_gaps]
+    audible=[False]*n
+    has_reaction=[after[k]>units[k].end+.05 for k in range(n)]
+    for k,u in enumerate(units):
+        z=bisect.bisect_left(audio_starts,u.end-.18)
+        if z<len(audio_gaps):
+            a,b=audio_gaps[z];limit=starts[k+1] if k+1<n else duration
+            if a<=u.end+.35 and b<=limit+.1:audible[k]=True;after[k]=max(after[k],b)
     for k in range(1,n):
         f=features[k];prior=features[k-1]
         gap=starts[k]-after[k-1]
@@ -125,7 +144,10 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
         # automatically a follow-up merely because it's in the same podcast.
         new_question=(f.question and f.opening>=75 and not related and not bridge and not reply
                       and gap>=1.3 and not reaction[k-1] and after[k-1]<=units[k-1].end+.25)
-        break_before[k]=bool(bad[k] or bad[k-1] or gap>3.75 or disconnect or new_question)
+        # Partial ASR clauses are allowed INSIDE a story; only boundaries
+        # require complete speech. A genuine question/answer is not a scene cut.
+        hard_break=hard[k] or hard[k-1] or gap>(5.5 if strict else 3.75) or disconnect or new_question
+        break_before[k]=bool(hard_break if strict else hard_break or bad[k] or bad[k-1])
         links[k]=1. if related else .86 if bridge or reply else .4
     last_in_region=[n-1]*n
     stop=n-1
@@ -134,7 +156,7 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
         last_in_region[k]=stop
     # Reuse the existing comic detector once. Do not pick the strongest
     # short independently: index the distinct timed payoff events instead.
-    raw,blocked=c.select(duration,target,count,cues,mode,profile,strategy,analysis=True)
+    raw,blocked=c.select(duration,target,count,cues,mode,profile,legacy,analysis=True)
     by_punch={}
     for clip,bit in raw:
         # Ignore alternative windows locating the same payoff. The detected
@@ -156,6 +178,53 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
                 continue
         comic.append((clip,bit))
     comic_by={bit.punch:(clip,bit) for clip,bit in comic}
+    # A question, named scene and dependent response are evidence of a
+    # preceding setup even if the later sentence happens to look standalone.
+    # Trace the chain backward before evaluating any candidate opening.
+    floors=list(range(n))
+    if strict:
+        for k in range(1,n):
+            if break_before[k]:continue
+            text=units[k].text;prior=units[k-1].text;gap=starts[k]-after[k-1]
+            same=bool(keyroots[k]&keyroots[k-1])
+            prompt=features[k-1].question or bool(_CONTEXT_PROMPT.search(prior))
+            depend=bool(_CONTEXT_LINK.search(text) or ref[k] or tag[k] or quote[k])
+            linked=gap<=2.8 and (prompt and (same or depend or scene[k] or bool(_CONTEXT_PROMPT.search(prior))) or
+                  same and (depend or scene[k-1] or scene[k] or quote[k-1] or features[k-1].question) or
+                  depend and (scene[k-1] or quote[k-1] or features[k-1].question or ref[k] or tag[k]))
+            if linked:
+                candidate=floors[k-1]
+                # Don't silently move a linked question outside the search
+                # window; dependency can reach beyond the duration budget.
+                floors[k]=candidate
+            elif gap<=1.8 and k>=2 and not break_before[k-1] and (depend or scene[k]) and bool(keyroots[k]&keyroots[k-2]) and (quote[k-1] or scene[k-2] or features[k-2].question):
+                floors[k]=floors[k-2]
+        # Actual captioned laughter or an immediate verbal response can anchor
+        # a joke not recognized by the lexical bit finder. Acoustic variation
+        # alone does NOT certify laughter.
+        for j in range(1,n):
+            if hard[j] or not units[j].complete or reaction[j] or features[j].question:continue
+            verbal=j+1<n and reaction[j+1] and starts[j+1]-ends[j]<=1.6
+            acoustic=audible[j] and (turns[j] or quote[j]) and 3<=features[j].tokens<=22 and not c.EXPLAIN.search(units[j].text)
+            dry=turns[j] and quote[j] and 4<=features[j].tokens<=18 and j>=2 and (quote[j-1] or quote[j-2]) and not c.EXPLAIN.search(units[j].text) and bool(keyroots[j]-keyroots[j-1]-keyroots[j-2])
+            if not (has_reaction[j] or verbal or acoustic or dry):continue
+            i=floors[j]
+            if i==j:
+                for k in range(j-1,max(-1,j-9),-1):
+                    if break_before[k+1] or ends[j]-starts[k]>50:break
+                    if features[k].question or scene[k] or _CONTEXT_PROMPT.search(units[k].text):
+                        i=floors[k];break
+            if i>=j or ends[j]-starts[i]>target or not keyroots[i]:continue
+            end=j+1 if verbal else j
+            evidence='captioned reaction' if has_reaction[j] else 'verbal reaction' if verbal else 'dialogue and audible post-speech beat' if acoustic else 'dialogue and reversal'
+            rank=93 if has_reaction[j] or verbal else 87 if acoustic else 84
+            bit=c.Bit(i,end,j,rank,91,95,max(after[j],ends[end]),evidence)
+            if j in comic_by:
+                oldclip,oldbit=comic_by[j]
+                bit=replace(bit,first=min(i,oldbit.first),last=max(end,oldbit.last),reaction_end=max(bit.reaction_end,oldbit.reaction_end))
+            title=h.title_for(units[bit.first].text)
+            clip=h._clip(starts[bit.first],ends[bit.last],90,'Source reaction and preceding dialogue',title,h.tidy(' '.join(u.text for u in units[bit.first:bit.last+1])),85,(),{'comedy':90})
+            comic_by[j]=(clip,bit)
     event_indices=sorted(comic_by)
     # Info events are grounded content in a timed sentence, not buzzwords,
     # reactions, sponsor copy, repeated near-identical statements or teasers.
@@ -175,6 +244,8 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
     independent=[not bad[k] and not reaction[k] and not ref[k] and not stories[k].ordinal and not stories[k].late
                  and len(roots[k])>=2 and (not f.weak or scene[k]) and (not f.dependent or scene[k])
                  and not speech.crossing(u.start) for k,(u,f) in enumerate(zip(units,features))]
+    if strict:
+        independent=[ok and floors[k]==k for k,ok in enumerate(independent)]
     endings=[not bad[k] and not features[k].question and not speech.crossing(ends[k])
              and not h._continuation(units,k) for k in range(n)]
     for k in range(n-1):
@@ -227,8 +298,8 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
                 clip,bit=comic_by[j]
                 # A candidate punch without its known setup/reaction is not
                 # counted, and high-evidence missing context is a rejection.
-                if bit.first<i or bit.last>k:
-                    if bit.score>=83 and ('reaction' in bit.evidence or 'riddle' in bit.evidence):
+                if min(bit.first,floors[j])<i or bit.last>k:
+                    if strict or bit.score>=83 and ('reaction' in bit.evidence or 'riddle' in bit.evidence):
                         unsafe=True;break
                     continue
                 final=max(final,bit.reaction_end)
@@ -252,6 +323,17 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
                 distinct.append((stamp,kind))
             mc=sum(kind=='comic' for _,kind in distinct);mi=len(distinct)-mc
             if len(distinct)<2:continue
+            # Comedy-first excludes ordinary informative clips and weak
+            # dialogue-only pseudo-jokes. Prefer two distinct supported comic
+            # turns; require independent reaction or acoustic corroboration,
+            # or a clear riddle/reversal in distinct compact punch lines.
+            if strict:
+                strong=[(j,b) for j,b in actual_comic if 'reaction' in b.evidence or 'riddle' in b.evidence or 'audible' in b.evidence or
+                        (turns[j] and quote[j] and b.score>=84 and features[j].tokens<=18)]
+                strong_times_distinct=[]
+                for j,b in strong:
+                    if not strong_times_distinct or ends[j]-strong_times_distinct[-1]>3.5:strong_times_distinct.append(ends[j])
+                if mc<2 or len(strong_times_distinct)<2:continue
             # Require continuing interest and a closing payoff in the final
             # 18s; reject narrative padding/multiple tiny unrelated lines.
             if distinct[-1][0]-distinct[0][0]<min(15.,length0*.27):continue
@@ -261,7 +343,7 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
             timing=speech.padded(u.start,final,duration,target,ends[i-1] if i else 0.)
             if not timing:continue
             a,b=timing
-            if b-a<minimum-.5:continue
+            if b-a<minimum-.5 or focus_at is not None and not a<=focus_at<=b:continue
             # Preserve source reaction hold without touching next speech.
             next_start=starts[k+1] if k+1<n else duration
             hold=min(.7,max(0,next_start-b),max(0,target-(b-a)),max(0,duration-b))
@@ -274,6 +356,7 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
             if h._YT_REVIEW_FLAGS.intersection(story_flags):continue
             boundary,flags=speech.confidence(u.start,ends[k],u.opening_kind,units[k].ending_kind)
             if boundary<65:continue
+            if strict and not any('reaction' in bit.evidence or 'audible' in bit.evidence for _,bit in actual_comic):flags=tuple(flags)+('comedy_structure_only','review_required')
             hook=max(features[i].opening-penalty,70 if scene[i] or c.RIDDLE.search(u.text) else 0)
             if hook<50:continue
             # Explicit heuristic weights; duration cannot compensate for
@@ -285,7 +368,8 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
             context=h._clamp(52+43*coherence+3*bool(mc and mi),high=98)
             score=h._clamp(.21*hook+.23*payoff+.20*context+.14*pace+.12*boundary+10*duration_fit+
                            min(5,2*mc)+min(3,mi)-10*filler,high=98)
-            if score<(72 if strategy=='Best moments' else 67):continue
+            if strict:score=h._clamp(score+min(6,2*len(strong_times_distinct))+3*int(i==floors[i]),high=98)
+            if score<(77 if strict else 72 if strategy=='Best moments' else 67):continue
             bucket=int(a/bin_size)
             pool=pools[bucket]
             # Prune before constructing transcript and term sets.
@@ -298,6 +382,7 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
             title=next((clip.title for j,bit in actual_comic if bit.first==i for clip,_ in [comic_by[j]]),h.title_for(u.text))
             timeline=tuple({'at':round(max(0,stamp-a),3),'kind':kind} for stamp,kind in distinct[:16])
             reason=f'Sustained source arc: {mc} comic, {mi} content cues; full setup, progression and ending'
+            if strict:reason=f'Context-first comedy: {mc} detected comic cues; {len(strong_times_distinct)} supported beats; preceding setup retained'
             result=h._clip(a,b,score,reason,title,text,boundary,flags,axes,hook='' if mc else features[i].hook_text)
             result=replace(result,beat_timeline=timeline)
             pool.append(result)
@@ -312,6 +397,7 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
             pools[bucket]=kept
     long=_dedup_candidates([q for p in pools.values() for q in p],count)
     if long:return long
+    if strict or focus_at is not None:return []
     # One deliberate shorter exception, not a batch of unrelated fragments.
     prior=_dedup_candidates([clip for clip,_ in raw],min(count,4)) if raw else h.select(duration,target,min(count,4),cues,mode,profile,strategy,blocked=blocked)
     return _short_exception(duration,target,count,cues,mode,profile,strategy,prior)

@@ -307,7 +307,7 @@ test('Windows update is authenticated and old URL renderers cannot claim upgrade
  const e=env(),[,a]=await signIn(e);
  assert.equal((await call(e,'renderer-update')).status,404);
  const d=await call(e,'renderer-update',{cookie:a});
- assert.equal(d.status,200);assert.match(d.headers.get('content-disposition'),/attachment; filename="SLOP_Update_18.cmd"/);
+ assert.equal(d.status,200);assert.match(d.headers.get('content-disposition'),/attachment; filename="SLOP_Update_19.cmd"/);
  const payload=await d.text();assert.match(payload,/::SLOP_DATA_BEGIN/);assert.ok(payload.length>10000);
  const key=(await (await call(e,'renderer',{method:'POST',cookie:a})).json()).key,headers={authorization:'Bearer '+key};
  await call(e,'agent/heartbeat',{method:'POST',headers,body:{allow_url:true,renderer_version:8}});
@@ -422,13 +422,13 @@ test('Platform presets are deterministic, private, V12-gated and re-cut preserve
  const snap=await (await create('Snapchat Spotlight')).json();assert.equal(snap.item.clip_seconds,35);assert.notEqual(snap.item.id,j.id);
 });
 
-test('V18 scene and editorial jobs, rich review data, safe focused recuts',async()=>{
+test('V19 scene and editorial jobs, rich review data, safe focused recuts',async()=>{
  const e=env(),[,a]=await signIn(e);const {c:b}=await partner(e,a);
  const headers={authorization:'Bearer '+(await (await call(e,'renderer',{method:'POST',cookie:a})).json()).key};
  const url='https://youtu.be/aBcDEf123_4',settings={clip_profile:'YouTube Shorts',clip_strategy:'Best moments',crop:'Adaptive scene',max_clips:5};
  assert.equal((await call(e,'url-clips',{method:'POST',cookie:a,body:{url,settings:{...settings,clip_strategy:'Invalid'}}})).status,400);
  const {item:j}=await (await call(e,'url-clips',{method:'POST',cookie:a,body:{url,settings}})).json();
- assert.equal(j.required_renderer_version,18);assert.equal(j.clip_seconds,90);
+ assert.equal(j.required_renderer_version,19);assert.equal(j.clip_seconds,90);
  assert.equal(j.crop,'Adaptive scene');
  assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:12}})).json()).job,null);
  assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:13}})).json()).job,null);
@@ -436,17 +436,18 @@ test('V18 scene and editorial jobs, rich review data, safe focused recuts',async
  assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:15}})).json()).job,null);
  assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:16}})).json()).job,null);
  assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:17}})).json()).job,null);
- const c=await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:18}})).json();assert.equal(c.job.id,j.id);
- const clip={title:'A complete moment',duration:20,source_start:42,source_end:62,clip_strategy:'Best moments',editorial_version:18,beat_timeline:[{at:4.2,kind:'comic'},{at:12,kind:'content'},{at:9,kind:'comic'},{at:25,kind:'comic'},{at:16,kind:'invalid'}],boundary_confidence:88,quality_flags:['coarse_caption_boundaries',42],signals:{hook:80,payoff:90,coherence:75,pacing:83,boundary:88,comedy:93,context:94,timing:86,bogus:100},shot_plan:[{start:0,end:8,mode:'speaker',reason:'face'},{start:8,end:20,mode:'context',reason:'scene'},{start:20,end:40,mode:'invalid'}]};
+ assert.equal((await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:18}})).json()).job,null);
+ const c=await (await call(e,'agent/next',{method:'POST',headers,body:{accept_url:true,renderer_version:19}})).json();assert.equal(c.job.id,j.id);
+ const clip={title:'A complete moment',duration:20,source_start:42,source_end:62,clip_strategy:'Best moments',editorial_version:19,beat_timeline:[{at:4.2,kind:'comic'},{at:12,kind:'content'},{at:9,kind:'comic'},{at:25,kind:'comic'},{at:16,kind:'invalid'}],boundary_confidence:88,quality_flags:['coarse_caption_boundaries',42],signals:{hook:80,payoff:90,coherence:75,pacing:83,boundary:88,comedy:93,context:94,timing:86,bogus:100},shot_plan:[{start:0,end:8,mode:'speaker',reason:'face'},{start:8,end:20,mode:'context',reason:'scene'},{start:20,end:40,mode:'invalid'}]};
  assert.equal((await call(e,'agent/finish',{method:'POST',headers,body:{job_id:j.id,claim:c.claim,status:'Local ready',outputs:[],local_count:1,export_folder:j.id+'/'+'e'.repeat(20),media:[clip],processing_ms:{acquire:321,transcribe:12345,select:147,render:456,review_upload:789,total:15000,transcript_cache_hit:true,evil:1}}})).status,200);
  const getJob=async()=>await (await call(e,'records/job/'+j.id,{cookie:a})).json();
  assert.deepEqual((await getJob()).processing_ms,{acquire:321,transcribe:12345,select:147,render:456,review_upload:789,total:15000,transcript_cache_hit:true});
  assert.equal((await (await call(e,'production',{cookie:a})).json()).job.find(x=>x.id===j.id).processing_ms.total,15000);
- const m=(await getJob()).media[0];assert.equal(m.source_start,42);assert.equal(m.boundary_confidence,88);assert.equal(m.editorial_version,18);assert.deepEqual(m.beat_timeline,[{at:4.2,kind:'comic'},{at:12,kind:'content'}]);assert.equal(m.signals.comedy,93);assert.equal(m.signals.context,94);assert.equal(m.signals.timing,86);assert.equal(m.shot_plan.length,2);assert.deepEqual(m.quality_flags,['coarse_caption_boundaries']);assert.equal(m.signals.bogus,undefined);assert.equal(m.signals.payoff,90);
- const args={clip_profile:'YouTube Shorts',clip_strategy:'More clips',crop:'Adaptive scene',max_clips:1,trim_start:38,trim_end:66};
+ const m=(await getJob()).media[0];assert.equal(m.source_start,42);assert.equal(m.boundary_confidence,88);assert.equal(m.editorial_version,19);assert.deepEqual(m.beat_timeline,[{at:4.2,kind:'comic'},{at:12,kind:'content'}]);assert.equal(m.signals.comedy,93);assert.equal(m.signals.context,94);assert.equal(m.signals.timing,86);assert.equal(m.shot_plan.length,2);assert.deepEqual(m.quality_flags,['coarse_caption_boundaries']);assert.equal(m.signals.bogus,undefined);assert.equal(m.signals.payoff,90);
+ const args={clip_profile:'YouTube Shorts',clip_strategy:'More clips',crop:'Adaptive scene',max_clips:1,trim_start:38,trim_end:66,focus_at:51};
  const recut=async(cookie,body=args)=>call(e,'jobs/'+j.id+'/recut',{method:'POST',cookie,body});
  assert.equal((await recut(b)).status,404);assert.equal((await recut(a,{...args,trim_end:37})).status,400);
- const q=await (await recut(a)).json();assert.equal(q.created,true);assert.equal(q.item.trim_start,38);assert.equal(q.item.trim_end,66);assert.equal(q.item.required_renderer_version,18);assert.equal(q.item.recut_of,j.id);assert.equal((await (await recut(a)).json()).created,false);assert.equal((await getJob()).media[0].source_start,42);
+ const q=await (await recut(a)).json();assert.equal(q.created,true);assert.equal(q.item.trim_start,38);assert.equal(q.item.trim_end,66);assert.equal(q.item.focus_at,51);assert.equal(q.item.required_renderer_version,19);assert.equal(q.item.recut_of,j.id);assert.equal((await (await recut(a)).json()).created,false);assert.equal((await getJob()).media[0].source_start,42);
 });
 
 test('Optional audience analytics are sourced and measured, not inferred',async()=>{
@@ -514,3 +515,29 @@ test('Upload tracking: authenticated provider observations are owner-scoped, tru
   assert.ok((await read(cookie)).receipts.every(p=>!p.connected&&p.observation===null));
  }finally{globalThis.fetch=prev}
 })
+
+test('V19 intentional cloud reset is owner scoped, preserves history and stops active publication',async()=>{
+ const e=env(),[,a]=await signIn(e);const {c:b,u:member}=await partner(e,a);
+ const owner='owner';const at=Date.now();
+ const id='a'.repeat(36), other='b'.repeat(36), draft='d'.repeat(36), pub='p'.repeat(36), job='j'.repeat(36);
+ const partnerId=e.sql.prepare("SELECT id FROM users WHERE role='member'").get().id;
+ const asset=e.sql.prepare("INSERT INTO assets VALUES(?,?,?,?,?,?,'ready',?)");
+ asset.run(id,owner,'sole.mp4','video/mp4',16,'owned',at);asset.run(other,partnerId,'partner.mp4','video/mp4',16,'owned',at);
+ e.sql.prepare("INSERT INTO chunks VALUES(?,?,?)").run(id,0,new Uint8Array([1,2,3]));
+ const rec=e.sql.prepare("INSERT INTO records VALUES(?,?,?,?,?,?)");
+ rec.run(job,owner,'job',JSON.stringify({status:'Ready',outputs:[id],media:[{asset_id:id}],draft_thumbnails:{'0':'image'}}),at,at);
+ rec.run(draft,owner,'post',JSON.stringify({status:'Draft',asset_id:id}),at,at);
+ rec.run(pub,owner,'publication',JSON.stringify({status:'Sending',asset_id:id,video_id:'abcdefghijk'}),at,at);
+ rec.run('c'.repeat(36),owner,'campaign',JSON.stringify({status:'Active',name:'Campaign'}),at,at);
+ e.sql.prepare("INSERT INTO automation_settings VALUES(?,?,?)").run(owner,JSON.stringify({enabled:true,renderer_version:19,url_capable:true}),at);
+ const reset=(cookie,confirmation='DELETE ALL CLOUD DRAFTS')=>call(e,'drafts/reset',{method:'POST',cookie,body:{confirmation}});
+ assert.equal((await reset(b)).status,404);assert.equal((await reset(a,'wrong')).status,400);
+ assert.equal((await reset(a)).status,409);assert.equal(e.sql.prepare("SELECT COUNT(*) n FROM assets").get().n,2);
+ e.sql.prepare("UPDATE records SET payload=json_set(payload,'$.status','Uploaded') WHERE id=?").run(pub);
+ const r=await reset(a);assert.equal(r.status,200);const info=await r.json();
+ assert.equal(info.removed_drafts,2);assert.equal(info.removed_media,1);assert.equal(info.remaining_drafts,0);assert.equal(info.remaining_media,0);
+ assert.equal(e.sql.prepare("SELECT COUNT(*) n FROM chunks WHERE asset=?").get(id).n,0);
+ assert.equal(e.sql.prepare("SELECT COUNT(*) n FROM assets WHERE owner=?").get(partnerId).n,1);
+ assert.equal(e.sql.prepare("SELECT COUNT(*) n FROM records WHERE kind IN ('publication','campaign')").get().n,2);
+ const preset=JSON.parse(e.sql.prepare("SELECT payload FROM automation_settings WHERE owner=?").get(owner).payload);assert.equal(preset.enabled,false);assert.equal(preset.renderer_version,19);
+});
