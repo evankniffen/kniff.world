@@ -11,6 +11,7 @@ import re
 from collections import defaultdict
 from dataclasses import replace
 import adaptive_story
+import sketches
 import comedy as c
 import highlights as h
 
@@ -64,7 +65,7 @@ def _short_exception(duration,target,count,cues,mode,profile,strategy,pool=None)
     return [replace(best,reason=best.reason+'; no safe sustained arc found — shorter review exception',
                     quality_flags=tuple(dict.fromkeys(('short_story_exception','review_required',*best.quality_flags)))[:8])]
 
-def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts',strategy='Best moments', *, focus_at=None):
+def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts',strategy='Best moments', *, focus_at=None, visual_islands=()):
     """Target duration is a hard ceiling; prefer natural 60–90s arcs.
 
     Default cap 90s, ideal ~74s; explicit 50–180s caps respected. Only use
@@ -79,23 +80,35 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
     legacy='Best moments' if strict else strategy
     if strategy not in ('Best moments','More clips','Comedy first'):raise ValueError('Unknown clipping strategy.')
     def focused(q):return focus_at is None or q.start<=focus_at<=q.start+q.length
+    # Genuine completed sketches have their own lane. The old conversational
+    # detector treats sponsor vocabulary as a hard stop; don't let that
+    # discard a staged parody or a performance contained inside an edit.
+    sketch_pool=sketches.select(duration,min(180.,target,duration),count,cues,visual_islands,focus_at) if strict and mode=='Highlights' else []
+    def merge_sketches(ordinary):
+        high=[q for q in sketch_pool if q.score>=87]
+        low=[q for q in sketch_pool if q.score<87]
+        best=sorted(high,key=lambda q:(-q.score,-q.length,q.start))
+        for q in sorted(ordinary,key=lambda q:(-(q.score or 0),-q.length,q.start))+low:
+            if len(best)>=count:break
+            if not any(_overlap(q,s) for s in best):best.append(q)
+        return sorted(best[:count],key=lambda q:q.start)
     if mode!='Highlights' or target<MIN_LONG or duration<MIN_LONG:
         if strict and mode=='Highlights':
             raw,_=c.select(duration,min(target,duration),count,cues,mode,profile,legacy,analysis=True)
             strong=_dedup_candidates([q for q,b in raw if focused(q) and b.score>=82 and ('reaction' in b.evidence or 'riddle' in b.evidence or 'audible' in b.evidence)],count)
-            return adaptive_story.select(duration,min(target,duration),count,cues,strong,focus_at)
+            return adaptive_story.select(duration,min(target,duration),count,cues,merge_sketches(strong),focus_at)
         return [q for q in c.select(duration,min(target,duration),count,cues,mode,profile,legacy) if focused(q)]
     target=min(180.,target,duration)
     preferred=min(106.,max(60.,target*.82),target)
     minimum=min(target,max(43.,min(60.,target*.84)))
     clean=h.normalize_cues(cues,duration)
     if not clean:
-        if strict:return adaptive_story.select(duration,target,count,cues,focus_at=focus_at)
+        if strict:return adaptive_story.select(duration,target,count,cues,merge_sketches([]),focus_at)
         return [replace(q,quality_flags=tuple(dict.fromkeys(('no_transcript','review_required',*q.quality_flags))))
                 for q in h.sequential(duration,target,count)]
     spoken,reactions=c._clean_reactions(clean)
     units=h.sentences(spoken,duration)
-    if not units:return adaptive_story.select(duration,target,count,cues,focus_at=focus_at) if strict else []
+    if not units:return adaptive_story.select(duration,target,count,cues,merge_sketches([]),focus_at) if strict else []
     features=[h._features(u) for u in units]
     stories=[h._story_unit(f) for f in features]
     roots=[s.anchors for s in stories]
@@ -397,11 +410,11 @@ def select(duration,target,count,cues,mode='Highlights',profile='YouTube Shorts'
                 anchor_counts[key]+=1;kept.append(x)
                 if len(kept)>=16:break
             pools[bucket]=kept
-    long=_dedup_candidates([q for p in pools.values() for q in p],count)
+    long=_dedup_candidates([q for p in pools.values() for q in p if not any(_overlap(q,s) for s in sketch_pool if s.score>=87)],count)
     if strict:
         # Preserve high-confidence clips, then fill requested review slots
         # with ranked complete source passages instead of rejecting the video.
-        return adaptive_story.select(duration,target,count,cues,long,focus_at)
+        return adaptive_story.select(duration,target,count,cues,merge_sketches(long),focus_at)
     if long:return long
     if focus_at is not None:return []
     # One deliberate shorter exception, not a batch of unrelated fragments.

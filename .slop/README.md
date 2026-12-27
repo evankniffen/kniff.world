@@ -2,6 +2,14 @@
 
 An isolated, no-dependency Cloudflare Worker application intended for `https://kniff.world/slop`. All records and media are server-side. This folder is not a GitHub Pages application; **do not copy the UI to the static site or embed a gate password in JavaScript**. No existing site content, links, theme, or navigation need to change.
 
+## V21: complete sketches and edited comedy inserts
+
+- Comedy & context first identifies self-contained performances, parody advertisements, character bits and edited cutaways before ordinary dialogue highlights. The transcript is inspected for introductions, performance turns, closing lines and return-to-host cues. The optional bounded keyframe pass looks for an A→B→A change in the source video's actual visual style.
+- Prefer the full contiguous insert with the preceding setup when supported, the sketch itself, and a clean ending. A complete short sketch may be shorter than the dialogue target; the selected maximum duration still applies. Ordinary paid sponsor cues are not treated as verified parody. Style-only or ambiguous candidates are flagged for review.
+- Preserve the original shot composition and color grade for recognized edited sketches, rather than forcing aggressive face crops or extra saturation. Existing timed captions, source audio setting, source-rights checks and review before publishing remain.
+- Install `SLOP_Update_21.cmd` once. New editorial jobs and explicit editorial retries require V21; existing drafts, publication history and already queued V20 jobs remain compatible. No new paid services or model downloads.
+- Regression tests recover a complete parody inside a 45-minute synthetic mixed transcript and a real 50-second style-change insert from generated test footage, including its captioned vertical render. The sparse, time-bounded visual scan is an editorial signal, not a guarantee of humor or exhaustive sketch recognition.
+
 ## V20: recall-first adaptive review candidates
 
 - Comedy & context first searches the whole source for strong, sustained sequences. If it cannot confidently label enough jokes, it automatically fills the remaining requested slots with ranked, contiguous context-rich passages. Strong clips stay first in selection priority; weaker candidates are clearly flagged for review, not claimed as viral or confirmed comedy.

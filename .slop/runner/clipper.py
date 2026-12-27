@@ -446,7 +446,7 @@ def _post_filters(job,settings,ass,use):
     result=[]
     # Preserve source tone and never synthesize backgrounds from other content.
     # Existing HDR-safe path still avoids applying an SDR grade to HDR.
-    if not job.get('_source_hdr'):
+    if not job.get('_source_hdr') and not job.get('_preserve_sketch'):
         result.append(f"eq=contrast={settings['contrast']:.3f}:saturation={settings['saturation']:.3f}:brightness=0.006")
     if use:result.append('ass='+ass.name)
     return ','.join(result) if result else 'null'
@@ -545,14 +545,16 @@ def _adaptive_command(source,target,start,length,plan,job,settings,post,force_le
 
 def render(source,target,start,length,cues,job,check=None):
     """Safe fixed filter input; no user-controlled FFmpeg commands or filter strings."""
-    crop=job.get('crop','Fit with blur')
+    crop='Adaptive scene' if job.get('_preserve_sketch') else job.get('crop','Fit with blur')
     ass=target.with_suffix('.ass')
     profile=job.get('clip_profile','Universal')
     settings=publishing.profile_for(profile)
     use=ass_file(ass,cues,start,length,job.get('caption_style','Native'),job.get('hook',''),job.get('disclosure',''),profile,reveal=bool(job.get('_comedy_bit')))
     post=_post_filters(job,settings,ass,use)
     if crop=='Adaptive scene':
-        if job.get('_source_portrait'):
+        if job.get('_preserve_sketch'):
+            scenes=framing.context_plan(length,'Preserve edited scene, graphic text and original composition',bool(job.get('_source_portrait')))
+        elif job.get('_source_portrait'):
             scenes=framing.context_plan(length,'preserve portrait source',True)
         else:
             scenes=framing.inspect_adaptive(source,start,length,check,settings['margin'])
