@@ -7,8 +7,8 @@ import {checkedOn,programs,opportunities,quoteCampaign,compareEarnings,productKi
 import {commissionCents,scenario,totals,promoCopy,parseCSV} from './commerce.mjs';
 import {leadPayload,campaignSeedFields,ugcFeeStatus,campaignPublicationGate} from './earn-workflow.mjs';
 const P='/slop', DAY=86400000, CHUNK=512*1024, FILE_LIMIT=16*1024*1024, USER_LIMIT=96*1024*1024, TOTAL_LIMIT=288*1024*1024, LEASE=240000, ONLINE=100000;
-const CLIP_PROFILES=Object.freeze({'Universal':35,'TikTok':25,'Instagram Reels':28,'YouTube Shorts':60,'Facebook Reels':50,'Snapchat Spotlight':35});
-const CLIP_PROFILE_NAMES=Object.keys(CLIP_PROFILES),MODERN_CLIP_VERSION=12,EDITORIAL_CLIP_VERSION=16;
+const CLIP_PROFILES=Object.freeze({'Universal':35,'TikTok':25,'Instagram Reels':28,'YouTube Shorts':90,'Facebook Reels':50,'Snapchat Spotlight':35});
+const CLIP_PROFILE_NAMES=Object.keys(CLIP_PROFILES),MODERN_CLIP_VERSION=12,EDITORIAL_CLIP_VERSION=18;
 const enc=new TextEncoder(), dec=new TextDecoder();
 const uuid=()=>crypto.randomUUID(), clock=()=>Date.now();
 const bytes=(n=32)=>crypto.getRandomValues(new Uint8Array(n));
@@ -198,7 +198,7 @@ async function normalize(e,user,kind,input,refCache=null,allowURL=false){
    if(input.caption_style==null)data.caption_style='Native';
    if(input.crop==null)data.crop='Smart reframe';
   }
-  if(Object.hasOwn(input,'clip_strategy')||data.crop==='Adaptive scene'){
+  if(Object.hasOwn(input,'clip_strategy')||data.crop==='Adaptive scene'||(data.clip_profile==='YouTube Shorts'&&data.clip_seconds>=50&&data.selection==='Highlights')){
    data.required_renderer_version=EDITORIAL_CLIP_VERSION;
    if(input.crop==null)data.crop='Adaptive scene';
    if(input.caption_style==null)data.caption_style='Native';
@@ -392,6 +392,13 @@ function editorialMetadata(m){
  if(m.boundary_confidence!=null&&Number.isInteger(m.boundary_confidence)&&m.boundary_confidence>=0&&m.boundary_confidence<=100)q.boundary_confidence=m.boundary_confidence;
  if(Array.isArray(m.quality_flags))q.quality_flags=m.quality_flags.filter(v=>typeof v==='string').slice(0,8).map(v=>v.slice(0,120));
  if(m.signals&&typeof m.signals==='object'&&!Array.isArray(m.signals))q.signals=Object.fromEntries(QUALITY_SIGNALS.filter(k=>Number.isInteger(m.signals[k])&&m.signals[k]>=0&&m.signals[k]<=100).map(k=>[k,m.signals[k]]));
+ if(Array.isArray(m.beat_timeline)){
+  const beats=[];let previous=-1;
+  for(const x of m.beat_timeline.slice(0,16)){
+   if(!x||!['comic','content'].includes(x.kind)||!Number.isFinite(x.at)||x.at<=previous||x.at<0||x.at>Number(m.duration||0)+.25)continue;
+   beats.push({at:Math.round(x.at*1000)/1000,kind:x.kind});previous=x.at;
+  }q.beat_timeline=beats;
+ }
  if(Array.isArray(m.shot_plan)){
   const plan=[];let end=0;for(const x of m.shot_plan.slice(0,12)){
    if(!x||!SHOT_MODES.includes(x.mode)||!Number.isFinite(x.start)||!Number.isFinite(x.end)||x.start<end-.05||x.end<=x.start||x.end>Number(m.duration||0)+.25)continue;
@@ -399,7 +406,7 @@ function editorialMetadata(m){
   }q.shot_plan=plan;
  }
  if(['Best moments','More clips'].includes(m.clip_strategy))q.clip_strategy=m.clip_strategy;
- if([13,14,15,16].includes(m.editorial_version))q.editorial_version=m.editorial_version;
+ if([13,14,15,16,17,18].includes(m.editorial_version))q.editorial_version=m.editorial_version;
  return q
 }
 // The catalogue is keyed by the durable job inventory, not the ephemeral
@@ -1355,7 +1362,7 @@ async function api(req,e,u,path){
   if(parts[1]&&['PUT','POST'].includes(req.method)&&await get(e,'SELECT asset FROM render_uploads WHERE asset=? AND owner=?',parts[1],u.id))fail('This upload is managed by the renderer.',409);
   return uploadRoute(req,e,u,parts.slice(1))
  }
- if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_17.cmd"'});
+ if(parts[0]==='renderer-update'&&req.method==='GET')return response(windowsUpdater,200,'application/octet-stream',{'content-disposition':'attachment; filename="SLOP_Update_18.cmd"'});
  if(parts[0]==='renderer'){
   if(req.method==='GET')return json(await deviceState(e,u));
   if(req.method==='DELETE'){await e.DB.batch([statement(e,'DELETE FROM agent_keys WHERE owner=?',u.id),statement(e,'DELETE FROM local_sources WHERE owner=?',u.id),statement(e,'DELETE FROM renderer_state WHERE owner=?',u.id),statement(e,'UPDATE agent_claims SET created=0 WHERE owner=?',u.id)]);return json({ok:true})}

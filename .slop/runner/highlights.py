@@ -79,6 +79,7 @@ class Highlight:
     quality_flags: tuple[str, ...] = ()
     signals: dict[str, int] = field(default_factory=dict)
     hook_text: str = ''
+    beat_timeline: tuple[dict, ...] = ()
 
 def sentences(cues, duration=None):
     """Do not split long utterances at arbitrary character or time limits.

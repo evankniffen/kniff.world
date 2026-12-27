@@ -2,6 +2,14 @@
 
 An isolated, no-dependency Cloudflare Worker application intended for `https://kniff.world/slop`. All records and media are server-side. This folder is not a GitHub Pages application; **do not copy the UI to the static site or embed a gate password in JavaScript**. No existing site content, links, theme, or navigation need to change.
 
+## V18: sustained story clips, optimized for YouTube Shorts
+
+- **Quick source** now uses a 90-second ceiling; Best moments/Highlights prefers coherent 60–90-second clips, typically around 75 seconds, rather than isolated punchlines. Longer explicit caps (up to the platform limit) are supported. Explicit short and sequential requests retain their prior behavior.
+- A bounded, transcript-aware selector ranks contiguous setup, distinct comic and informational beats, contextual progression, and a resolved ending. It does not reorder source speech or invent jokes. Actual reaction evidence is used when available; transcript-only comic cues are heuristic. If a long source has no defensible sustained arc, a single shorter fallback is explicitly flagged for review. When no transcript is available, visual-only selections are review-required.
+- Review includes jump-to-beat markers and expanded context on re-cut. Subject-aware adaptive framing allows up to eight evidence-driven shots on longer clips; the existing caption, factual metadata, duplicate, source-rights and review/publish checks remain.
+- Run `SLOP_Update_18.cmd` from the private dashboard once on the local renderer PC. Ordinary legacy drafts remain available; new long/editorial jobs require renderer V18. Existing finished clips are not overwritten. Old custom duration presets remain as configured.
+- YouTube permits up to three-minute vertical/square Shorts; over-one-minute Shorts with active copyright claims are blocked. V18 does not add music. Verify rights to all retained source audio. See [STORY_ARC_V18.md](STORY_ARC_V18.md) for research, validation and limits.
+
 ## V17: draft library and paid-work pipeline
 
 - **Drafts** is a private, searchable and paginated catalog of generated video inventory, including cloud-ready, local, archived and unavailable media. Generated and saved title/caption are retained independently of review-cache eviction; new V17 outputs and individually restored clips include bounded authenticated JPEG previews. Some older drafts have no thumbnail.

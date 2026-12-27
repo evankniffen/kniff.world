@@ -4,7 +4,7 @@ import argparse, getpass, json, os, pathlib, re, tempfile, time, urllib.request,
 from slop import do_render, load
 from source_cache import SessionSourceCache
 from transcript_store import TranscriptStore
-RENDERER_VERSION=17
+RENDERER_VERSION=18
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 class APIError(RuntimeError):
@@ -402,7 +402,7 @@ def process(api,exports=None,local_paths=None,model_path=None,device=None,allow_
                 info=metadata.get(path.name,{})
                 media.append({'asset_id':aid or '', 'title':info.get('title',path.stem)[:160],
                     'caption':info.get('caption',j.get('brief',''))[:4000],'disclosure':j.get('disclosure',''),'duration':info.get('duration',0),
-                    'score':info.get('score'),'reason':info.get('reason','')[:240],'framing':info.get('framing','')[:120], 'description':info.get('description','')[:1000], 'hashtags':info.get('hashtags','')[:300], 'post_caption':info.get('post_caption','')[:4000], 'file':path.name[:100], 'rendition':rendition if aid else '', 'clip_profile':info.get('clip_profile',j.get('clip_profile','Universal'))[:40], 'hook':str(info.get('hook',''))[:130], 'edit_notes':str(info.get('edit_notes',''))[:400], **{k:info[k] for k in ('source_start','source_end','boundary_confidence','quality_flags','signals','shot_plan','clip_strategy','editorial_version') if k in info}})
+                    'score':info.get('score'),'reason':info.get('reason','')[:240],'framing':info.get('framing','')[:120], 'description':info.get('description','')[:1000], 'hashtags':info.get('hashtags','')[:300], 'post_caption':info.get('post_caption','')[:4000], 'file':path.name[:100], 'rendition':rendition if aid else '', 'clip_profile':info.get('clip_profile',j.get('clip_profile','Universal'))[:40], 'hook':str(info.get('hook',''))[:130], 'edit_notes':str(info.get('edit_notes',''))[:400], **{k:info[k] for k in ('source_start','source_end','boundary_confidence','quality_flags','signals','shot_plan','beat_timeline','clip_strategy','editorial_version') if k in info}})
             if omitted_storage and not warning:warning=f'{omitted_storage} review copy/copies waiting for space. Full-quality masters stay local. Published cloud copies are reclaimed automatically; pending drafts sync when safe space becomes available.'
             unresolved=[m for m in media if not m.get('asset_id') and not m.get('archived_asset_id')]
             state='Ready' if count and not unresolved else 'Local ready' if count and exports else 'Failed'

@@ -54,17 +54,20 @@ def _overlap(a,b):
     return bool(a & b)
 
 
-def select(duration,target,count,cues,mode='Highlights',profile='Universal',strategy='Best moments'):
+def select(duration,target,count,cues,mode='Highlights',profile='Universal',strategy='Best moments', *, analysis=False):
     """Prefer complete comic beats; reject partial high-evidence beats before
     falling back to useful non-comedy. Never force joke labels on normal talks.
     Only inspected source captions and observed gaps supply evidence.
     """
     if mode!='Highlights' or count<=0:
+        if analysis:return [],[]
         return h.select(duration,target,count,cues,mode,profile,strategy)
     clean=h.normalize_cues(cues,duration)
     spoken,events=_clean_reactions(clean)
+    if not spoken and analysis:return [],[]
     if not spoken:return h.select(duration,target,count,cues,mode,profile,strategy)
     units=h.sentences(spoken,duration)
+    if not units and analysis:return [],[]
     if not units:return h.select(duration,target,count,cues,mode,profile,strategy)
     texts=[u.text for u in units]; feats=[h._features(u) for u in units]
     roots=[h._root_words(f.anchor) for f in feats]; n=len(units)
@@ -100,7 +103,7 @@ def select(duration,target,count,cues,mode='Highlights',profile='Universal',stra
             if u.end-.12<=a<=u.end+.25 and b<=next_start+.08:audible=b
         return event_end,verbal,audible
     reactions=[response_after(j) for j in range(n)]
-    bits=[]; blocked=[]
+    bits=[]; evidence_bits=[]; blocked=[]
     # Source-level rich context: beginning at an opaque pronoun or reaction
     # is never a permissible premise. A proper scene has its own concrete noun.
     def independent(i):
@@ -212,12 +215,15 @@ def select(duration,target,count,cues,mode='Highlights',profile='Universal',stra
                  'comedy':rank,'context':context,'timing':timing_score}
         # Do not claim that no-laughter sources are objectively funny. Coarse
         # word timestamps are still visible for review as in V14.
-        bits.append(h._clip(a,b,score,reason,h.title_for(setup),text,bd,flags,signals,hook='',key=h.terms(text)))
+        clip=h._clip(a,b,score,reason,h.title_for(setup),text,bd,flags,signals,hook='',key=h.terms(text))
+        bits.append(clip)
+        if analysis:evidence_bits.append((clip,Bit(i,k,j,rank,context,timing_score,safe_end,evidence)))
     # Protect obvious unfinished riddle premises: if no answer material exists
     # in the requested trim, ordinary selection must not publish it as a bit.
     for i in range(n):
         if riddle[i] and (i+1==n or units[i+1].start-units[i].end>4.5 or feats[i+1].question):
             blocked.append((units[i].start,units[i].end))
+    if analysis:return evidence_bits,blocked
     if bits:
         chosen=[]
         for c in sorted(bits,key=lambda x:(-x.score,-x.signals['context'],x.start,-x.length)):

@@ -10,8 +10,10 @@ python test/narrative.py
 python test/editorial.py
 python test/retention_v14.py
 python test/comedy_v15.py
+python test/story_arc_v18.py
 python test/discovery_v16.py
 python test/comedy_render_v15.py
+python test/story_arc_render_v18.py
 python test/source_cache.py
 python test/transcript_store.py
 python test/dynamic_framing.py

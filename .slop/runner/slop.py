@@ -4,7 +4,7 @@ import argparse, csv, hashlib, html, json, math, os, re, shutil, sqlite3, subpro
 from pathlib import Path
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw, ImageFont, ImageOps
-import clipper, highlights, publishing, comedy
+import clipper, highlights, publishing, comedy, story_arc
 
 W,H=1080,1920
 ROOT=Path(__file__).resolve().parent
@@ -303,7 +303,7 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
             clip_rows=[]
             left=float(j.get('trim_start') or 0);right=min(duration,float(j.get('trim_end') or duration))
             if not (0<=left<right<=duration) or right-left<min(3,duration):raise ValueError('Invalid trim window.')
-            update('Finding complete stories and comic bits',30)
+            update('Finding sustained stories and multiple payoffs',30)
             # A requested trim window is a search range, not an instruction to
             # hard-cut a word. Exclude speech crossing either edge before
             # constructing a relative timeline; keep the original cue times.
@@ -312,7 +312,7 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
             shifted=clipper.slice_cues(cues,left,right-left,relative=True,strict=True)
             if cues and not shifted:raise ValueError('No complete speech inside this search window. Widen the source range.')
             # Commercial product/UGC edits retain their existing factual selector.
-            selector=highlights.select if j.get('monetization') in ('affiliate','ugc') or j.get('affiliate_id') or j.get('ugc_id') else comedy.select
+            selector=highlights.select if j.get('monetization') in ('affiliate','ugc') or j.get('affiliate_id') or j.get('ugc_id') else story_arc.select
             windows=selector(right-left,min(length,right-left),count,shifted,j.get('selection','Highlights'),profile,strategy=strategy)
             if not windows:raise ValueError('No complete standalone bit or story fits. Increase the maximum clip length or widen the search range; incomplete punchlines are intentionally skipped.')
             metrics['select']=ms(select_started)
@@ -338,14 +338,17 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
                 burned,framing_reason=clipper.render(src,p,start,length,clip_cues,render_job,lambda:update(stage,progress))
                 notes='{} captions; {}; {}'.format(j.get('caption_style','Native'),framing_reason,'no HDR grade' if hdr else 'restrained profile grade')
                 if comic:notes+='; original joke timing preserved; no early punchline reveal with word-timed captions'
+                if choice.beat_timeline:notes+='; sustained multi-beat source arc'
+                # Longer Shorts can face platform copyright restrictions: no added music.
+                if profile=='YouTube Shorts' and length>60:notes+='; verify all source audio rights for over-one-minute Shorts'
                 if profile=='Snapchat Spotlight' and length<30:notes+='; under 30 s — below Spotlight monetization duration'
                 if profile=='TikTok' and length<60:notes+='; under 1 minute — discovery edit, below Creator Rewards duration'
                 # Explicit hook remains an author-provided overlay; automatic hook is exact source speech.
-                editorial={'editorial_version':16,'clip_profile':profile,'clip_strategy':strategy,'hook':hook,'edit_notes':notes,
+                editorial={'editorial_version':18,'clip_profile':profile,'clip_strategy':strategy,'hook':hook,'edit_notes':notes,
                            'source_start':round(start,3),'source_end':round(start+length,3),
                            'boundary_confidence':getattr(choice,'boundary_confidence',None),
                            'quality_flags':list(dict.fromkeys([*getattr(choice,'quality_flags',()),*copy_flags]))[:8],
-                           'signals':getattr(choice,'signals',{}),
+                           'signals':getattr(choice,'signals',{}),'beat_timeline':list(getattr(choice,'beat_timeline',()))[:16],
                            'shot_plan':render_job.get('_shot_plan',[])[:12]}
 
                 caption=excerpt[:300].rsplit(' ',1)[0] if len(excerpt)>300 else excerpt
@@ -357,7 +360,7 @@ def do_render(j, base, out, checkpoint=None, recover=False, verified_source=None
                 clip_rows.append({'file':p.name,'title':title,'caption':caption,'disclosure':j.get('disclosure',''),'start_seconds':round(start,3),'duration_seconds':actual,'captions':bool(clip_cues and sidecar.exists()),'editorial_score':choice.score,'selection_reason':choice.reason,'framing':framing_reason,**copy,**editorial})
             metrics['render']=ms(render_started)
             with (folder/'publishing.csv').open('w',newline='',encoding='utf-8-sig') as f:
-                w=csv.DictWriter(f,fieldnames=['file','title','caption','disclosure','start_seconds','duration_seconds','captions','editorial_score','selection_reason','framing','description','hashtags','post_caption','clip_profile','hook','edit_notes','editorial_version','clip_strategy','source_start','source_end','boundary_confidence','quality_flags','signals','shot_plan']);w.writeheader();w.writerows({k:(json.dumps(v,ensure_ascii=False) if isinstance(v,(list,dict,tuple)) else chr(39)+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()} for row in clip_rows)
+                w=csv.DictWriter(f,fieldnames=['file','title','caption','disclosure','start_seconds','duration_seconds','captions','editorial_score','selection_reason','framing','description','hashtags','post_caption','clip_profile','hook','edit_notes','editorial_version','clip_strategy','source_start','source_end','boundary_confidence','quality_flags','signals','beat_timeline','shot_plan']);w.writeheader();w.writerows({k:(json.dumps(v,ensure_ascii=False) if isinstance(v,(list,dict,tuple)) else chr(39)+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')) else v) for k,v in row.items()} for row in clip_rows)
         if j['format']!='clip':metrics['render']=ms(work_started)
         update('Verifying export files',80)
         dump(folder/'render_manifest.json',{'id':jid,'job':j,'files':[{'name':p.name,'bytes':p.stat().st_size,'sha256':file_sha256(p)} for p in assets],'video_outputs':clips,'created':now(),'publishing_status':'not_published','renderer_processing_ms':{k:v for k,v in metrics.items() if k in ('transcribe','select','render','transcript_cache_hit')}})

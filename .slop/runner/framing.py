@@ -432,6 +432,6 @@ def inspect_adaptive(source,start,length,checkpoint=None,caption_margin=430):
             fw,fh=gray.shape[1],gray.shape[0]
             return (Face(x/fw,y/fh,(x+bw)/fw,(y+bh)/fh) for x,y,bw,bh in cascade.detectMultiScale(gray,scaleFactor=1.13,minNeighbors=5,minSize=(20,20)))
         obs,cuts=_sample_scene(source,start,length,w,h,detect,checkpoint,grayscale=True)
-        return adaptive_plan(w,h,length,obs,cuts,caption_margin)
+        return adaptive_plan(w,h,length,obs,cuts,caption_margin,max_shots=8 if length>=50 else 6)
     except (ValueError,AttributeError,OSError,cv2.error,KeyError,IndexError,subprocess.SubprocessError):
         return context_plan(length,'visual sampling unavailable; whole scene')

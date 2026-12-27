@@ -1,7 +1,7 @@
 """Build a single self-contained Windows .cmd and its Worker download module."""
-import base64, hashlib, json, pathlib, textwrap, zlib
+import base64, hashlib, json, pathlib, runpy, textwrap, zlib
 root=pathlib.Path(__file__).resolve().parent
-files=("agent.py","url_import.py","review_copy.py","source_cache.py","transcript_store.py","start_renderer.cmd","launch_renderer.py","slop.py","clipper.py","highlights.py","comedy.py","framing.py","publishing.py")
+files=runpy.run_path(str(root/'runner'/'update_windows.py'))['FILES']
 items={}
 for name in files:
     blob=(root/'runner'/name).read_bytes()
